@@ -292,16 +292,7 @@ impl SidebarView {
                 });
 
                 this.last_slice = next;
-
-                if this.last_slice.bots_enabled && this.bots_section.is_none() {
-                    let store_handle = this.store.clone();
-                    let overlays_handle = this.overlays.clone();
-                    this.bots_section = Some(
-                        cx.new(|cx| SidebarBotsSection::new(store_handle, overlays_handle, cx)),
-                    );
-                } else if !this.last_slice.bots_enabled && this.bots_section.is_some() {
-                    this.bots_section = None;
-                }
+                this.sync_bots_section_visibility(cx);
 
                 this.rebuild_workspace_indices();
 
@@ -332,10 +323,6 @@ impl SidebarView {
         let sidebar_entity_id = cx.entity_id();
         let scrollbar =
             cx.new(|cx| SidebarScrollbarView::new(scroll_handle.clone(), sidebar_entity_id, cx));
-
-        let bots_section = last_slice
-            .bots_enabled
-            .then(|| cx.new(|cx| SidebarBotsSection::new(store.clone(), overlays.clone(), cx)));
 
         let workspaces_header_config =
             CollapsibleSectionHeaderConfig::new("sidebar-workspaces", tr!(cx, "workspace.heading"))
@@ -422,6 +409,12 @@ impl SidebarView {
             )
         };
 
+        let show_bots_section =
+            should_show_bots_section(last_slice.bots_enabled, &remote_sidebar_peers);
+
+        let bots_section = show_bots_section
+            .then(|| cx.new(|cx| SidebarBotsSection::new(store.clone(), overlays.clone(), cx)));
+
         let remote_peers_sub = cx.observe(&remote_peers, |this, rp, cx| {
             let rp_ref = rp.read(cx);
             let rev = rp_ref.revision();
@@ -445,6 +438,7 @@ impl SidebarView {
             this.remote_active_target = next_target.clone();
             this.remote_selected_chat = next_selected.cloned();
             this.remote_sidebar_peers = next_peers.clone();
+            this.sync_bots_section_visibility(cx);
 
             this.disclosures.retain(|key| {
                 let raw = key.as_ref();
@@ -532,6 +526,20 @@ impl SidebarView {
         view.sync_relative_time_timer(cx);
 
         view
+    }
+
+    fn sync_bots_section_visibility(&mut self, cx: &mut Context<Self>) {
+        let should_show =
+            should_show_bots_section(self.last_slice.bots_enabled, &self.remote_sidebar_peers);
+
+        if should_show && self.bots_section.is_none() {
+            let store_handle = self.store.clone();
+            let overlays_handle = self.overlays.clone();
+            self.bots_section =
+                Some(cx.new(|cx| SidebarBotsSection::new(store_handle, overlays_handle, cx)));
+        } else if !should_show && self.bots_section.is_some() {
+            self.bots_section = None;
+        }
     }
 
     fn rebuild_workspace_indices(&mut self) {
@@ -977,6 +985,10 @@ impl Render for SidebarView {
 /// ignoring volatile fields like streaming previews, plan step counts, changed file counts,
 /// terminal CWD/grid dimensions, and sub-bucket millisecond timestamp churn that cannot change
 /// sidebar pixels.
+fn should_show_bots_section(local_bots_enabled: bool, peers: &[DesktopRemotePeerEntry]) -> bool {
+    local_bots_enabled || peers.iter().any(|p| p.bots_enabled && !p.bots.is_empty())
+}
+
 fn sidebar_slices_visually_equal(a: &SidebarSlice, b: &SidebarSlice, current_ms: u64) -> bool {
     a.active_surface == b.active_surface
         && a.bots_enabled == b.bots_enabled

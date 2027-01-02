@@ -50,7 +50,7 @@ impl WorkspaceView {
     }
 
     pub(super) fn handle_remote_peers_update(&mut self, cx: &mut Context<Self>) {
-        let (rev, target_host, selected_chat) = {
+        let (rev, target_host, selected_chat, selected_bot, bot_panel_open, bot_panel_maximized) = {
             let rp = self.remote_peers.read(cx);
 
             let target_host = match rp.active_target() {
@@ -62,6 +62,9 @@ impl WorkspaceView {
                 rp.revision(),
                 target_host,
                 rp.selected_remote_chat().cloned(),
+                rp.selected_remote_bot().cloned(),
+                rp.remote_bot_panel_open(),
+                rp.remote_bot_panel_maximized(),
             )
         };
 
@@ -83,9 +86,14 @@ impl WorkspaceView {
         // Returning from remote back to local workspace.
         if target_host.is_none() {
             self.active_remote_chat = None;
+            self.active_remote_bot = None;
+            self.remote_bot_panel_open = false;
+            self.remote_bot_panel_maximized = false;
             self.active_remote_peer_online = false;
             self.active_remote_branch = None;
             self.active_remote_empty_summary = None;
+            self.right_sidebar
+                .update(cx, |p, cx| p.set_remote_bot(None, false, false, cx));
             self.sync_active_chat(true, cx);
             self.sync_active_terminals(cx);
             cx.notify();
@@ -100,9 +108,22 @@ impl WorkspaceView {
         self.prune_remote_cached_views(cx);
 
         let next_remote_chat = selected_chat.filter(|(h, _)| h == &host_id);
+        let next_remote_bot = selected_bot.filter(|(h, _)| h == &host_id);
+        let next_bot_open = next_remote_bot.is_some() && bot_panel_open;
+        let next_bot_max = next_bot_open && bot_panel_maximized;
         let switched_chat = self.active_remote_chat != next_remote_chat;
 
-        // Local-only terminal drawer and right sidebar stay closed on remote targets.
+        let bot_panel_changed = self.active_remote_bot != next_remote_bot
+            || self.remote_bot_panel_open != next_bot_open
+            || self.remote_bot_panel_maximized != next_bot_max;
+
+        let open_toggled = self.remote_bot_panel_open != next_bot_open;
+        self.active_remote_bot = next_remote_bot.clone();
+        self.remote_bot_panel_open = next_bot_open;
+        self.remote_bot_panel_maximized = next_bot_max;
+
+        // Local-only terminal drawer stays closed on remote targets; right sidebar switches to
+        // remote Bot panel mode when a remote Bot chat is selected.
         if !was_remote {
             self.terminal_drawer_open = false;
             self.animate_terminal_drawer = false;
@@ -111,6 +132,13 @@ impl WorkspaceView {
             self.right_panel.animate = false;
             self.right_sidebar
                 .update(cx, |p, cx| p.set_parent_chat(None, cx));
+        }
+
+        if bot_panel_changed || !was_remote {
+            self.right_panel.animate = was_remote && open_toggled && !switched_chat;
+            self.right_sidebar.update(cx, |p, cx| {
+                p.set_remote_bot(next_remote_bot, next_bot_open, next_bot_max, cx);
+            });
         }
 
         let Some((host_id, chat_id)) = next_remote_chat else {
@@ -191,6 +219,10 @@ impl WorkspaceView {
         self.active_remote_branch = remote_branch.clone();
 
         if !needs_full_bind && !online_changed && !branch_changed {
+            if bot_panel_changed {
+                cx.notify();
+            }
+
             return;
         }
 
@@ -458,11 +490,19 @@ impl WorkspaceView {
 
             if let Some(peer) = rp.peer(host_id) {
                 let chat = peer.chats.iter().find(|c| &c.chat_id == chat_id);
+                let active_bot = rp
+                    .selected_remote_bot()
+                    .filter(|(h, _)| h == host_id)
+                    .and_then(|(_, bid)| peer.bots.iter().find(|b| &b.bot_id == bid));
 
-                let ws = chat.and_then(|c| {
+                let ws_id = chat
+                    .map(|c| &c.workspace_id)
+                    .or_else(|| active_bot.map(|b| &b.workspace_id));
+
+                let ws = ws_id.and_then(|target_ws_id| {
                     peer.workspaces
                         .iter()
-                        .find(|w| w.id == c.workspace_id)
+                        .find(|w| &w.id == target_ws_id)
                         .map(|w| WorkspaceConfig {
                             id: w.id.clone(),
                             name: w.name.clone(),
@@ -470,8 +510,12 @@ impl WorkspaceView {
                             additional_dirs: Vec::new(),
                             trust_policy: None,
                             default_provider_id: None,
-                            workspace_type: WorkspaceType::Standard,
-                            bot_id: None,
+                            workspace_type: if active_bot.is_some() {
+                                WorkspaceType::BotHome
+                            } else {
+                                WorkspaceType::Standard
+                            },
+                            bot_id: active_bot.map(|b| b.bot_id.clone()),
                             temporary: w.temporary,
                             pinned: false,
                             created_at_ms: 0,
@@ -479,7 +523,9 @@ impl WorkspaceView {
                         })
                 });
 
-                let provider_id = chat.map(|c| c.provider_id.clone());
+                let provider_id = chat
+                    .map(|c| c.provider_id.clone())
+                    .or_else(|| active_bot.map(|b| b.provider_id.clone()));
 
                 let provider_type = provider_id.as_ref().and_then(|pid| {
                     peer.providers

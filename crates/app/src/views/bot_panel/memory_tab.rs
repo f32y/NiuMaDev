@@ -1,19 +1,24 @@
 //! `Soul & Memory` sub-tab view for `BotPanelView`: async `SOUL.md` & `MEMORY.md` editing,
 //! one-click Undo over memory audit history, and Home folder shortcut.
 
+use std::fmt::Display;
+use std::future::Future;
+
+use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyWindowHandle, AppContext, Context, Div, Entity, FontWeight, IntoElement, ParentElement,
     Render, SharedString, Styled, Subscription, Window, px,
 };
-use nmd_base::id::BotId;
+use nmd_base::id::{BotId, DeviceId};
 use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotMemoryHistoryEntry};
+use nmd_remote_core::protocol::RemoteBotFileKind;
 use nmd_ui::{
     ActiveTheme, Badge, Banner, Button, Disableable, IconName, Spinner, StyledExt, TextAreaView,
     UiSize, UiTone, h_between, h_between_gap, h_stack, text_el, v_stack,
 };
 
-use crate::app_runtime::now_ms;
+use crate::app_runtime::{call_tokio, now_ms};
 use crate::app_state::{AppState, format_relative_time};
 use crate::views::ShellOverlayState;
 use crate::views::app_actions::open_bot_home_dir;
@@ -21,6 +26,7 @@ use crate::views::bot_panel::{bot_card, push_bot_mutation_toast, spawn_bot_mutat
 use crate::views::view_helpers::observe_active_theme_locale;
 
 pub(super) struct BotMemoryTab {
+    host_id: Option<DeviceId>,
     bot_id: BotId,
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
@@ -38,6 +44,7 @@ pub(super) struct BotMemoryTab {
 
 impl BotMemoryTab {
     pub(super) fn new(
+        host_id: Option<DeviceId>,
         bot_id: BotId,
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
@@ -51,6 +58,7 @@ impl BotMemoryTab {
         let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this: &Self| this.active);
 
         let mut tab = Self {
+            host_id,
             bot_id,
             store,
             overlays,
@@ -90,6 +98,53 @@ impl BotMemoryTab {
         self.loading = true;
         self.load_error = None;
         cx.notify();
+
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                self.loading = false;
+                return;
+            };
+
+            let bot_id = self.bot_id.clone();
+            let window_handle = self.window_handle;
+
+            let fut = call_tokio(cx, "remote read bot files failed", async move {
+                manager
+                    .read_bot_files(host_id, bot_id)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            cx.spawn(async move |this, cx| match fut.await {
+                Ok(files) => {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            this.soul_editor.update(cx, |editor, cx| {
+                                editor.set_text(&files.soul_md, window, cx);
+                            });
+                            this.memory_editor.update(cx, |editor, cx| {
+                                editor.set_text(&files.memory_md, window, cx);
+                            });
+                            this.history = files.history;
+                            this.loaded = true;
+                            this.loading = false;
+                            this.load_error = None;
+                            cx.notify();
+                        });
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.loading = false;
+                        this.load_error = Some(err.to_string());
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+
+            return;
+        }
 
         let runtime = self.store.read(cx).runtime().clone();
         let files_bot_id = self.bot_id.clone();
@@ -144,9 +199,39 @@ impl BotMemoryTab {
         }
 
         let content = self.soul_editor.read(cx).text().to_string();
-        let runtime = self.store.read(cx).runtime().clone();
         self.saving = true;
         cx.notify();
+
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                self.saving = false;
+                return;
+            };
+
+            let bot_id = self.bot_id.clone();
+
+            let fut = call_tokio(cx, "remote write bot soul failed", async move {
+                manager
+                    .write_bot_file(host_id, bot_id, RemoteBotFileKind::Soul, content)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                Some(tr!(cx, "bot.soul_saved_toast")),
+                |this, _res, cx| {
+                    this.saving = false;
+                    cx.notify();
+                },
+                cx,
+            );
+
+            return;
+        }
+
+        let runtime = self.store.read(cx).runtime().clone();
 
         let bot_id = self.bot_id.clone();
         let fut = runtime.call_bot_service(cx, move |svc| async move {
@@ -171,9 +256,46 @@ impl BotMemoryTab {
         }
 
         let content = self.memory_editor.read(cx).text().to_string();
-        let runtime = self.store.read(cx).runtime().clone();
         self.saving = true;
         cx.notify();
+
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                self.saving = false;
+                return;
+            };
+
+            let bot_id = self.bot_id.clone();
+
+            let fut = call_tokio(cx, "remote write bot memory failed", async move {
+                manager
+                    .write_bot_file(host_id, bot_id, RemoteBotFileKind::Memory, content)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                Some(tr!(cx, "bot.memory_saved_toast")),
+                |this, res, cx| {
+                    this.saving = false;
+
+                    if let Ok(result) = res
+                        && let Some(entry) = result.history_entry
+                    {
+                        this.history.insert(0, entry);
+                    }
+
+                    cx.notify();
+                },
+                cx,
+            );
+
+            return;
+        }
+
+        let runtime = self.store.read(cx).runtime().clone();
 
         let bot_id = self.bot_id.clone();
         let fut = runtime.call_bot_service(cx, move |svc| async move {
@@ -200,53 +322,71 @@ impl BotMemoryTab {
             return;
         }
 
-        let runtime = self.store.read(cx).runtime().clone();
         self.saving = true;
         cx.notify();
 
         let bot_id = self.bot_id.clone();
+
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                self.saving = false;
+                return;
+            };
+
+            let fut = call_tokio(cx, "remote undo bot memory history failed", async move {
+                manager
+                    .undo_bot_memory_history(host_id, bot_id, history_id)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            self.spawn_undo_memory_task(fut, cx);
+
+            return;
+        }
+
+        let runtime = self.store.read(cx).runtime().clone();
         let fut = runtime.call_bot_service(cx, move |svc| async move {
             svc.undo_memory_history(bot_id, history_id).await
         });
+
+        self.spawn_undo_memory_task(fut, cx);
+    }
+
+    fn spawn_undo_memory_task<E, Fut>(&self, fut: Fut, cx: &mut Context<Self>)
+    where
+        E: Display + 'static,
+        Fut: Future<Output = Result<BotMemoryHistoryEntry, E>> + 'static,
+    {
         let overlays = self.overlays.downgrade();
         let window_handle = self.window_handle;
         let success_title = tr!(cx, "bot.memory_undone_toast");
         let error_title = tr!(cx, "bot.save_failed");
 
-        cx.spawn(async move |this, cx| {
-            let res = fut.await;
+        cx.spawn(async move |this, cx| match fut.await {
+            Ok(entry) => {
+                let restored_text = entry.after_text.clone();
 
-            match res {
-                Ok(entry) => {
-                    let restored_text = entry.after_text.clone();
-
-                    let _ = window_handle.update(cx, |_, window, cx| {
-                        let _ = this.update(cx, |this, cx| {
-                            this.saving = false;
-                            this.memory_editor.update(cx, |editor, cx| {
-                                editor.set_text(&restored_text, window, cx);
-                            });
-                            this.history.insert(0, entry);
-                            cx.notify();
-                        });
-                    });
-
-                    push_bot_mutation_toast(&overlays, None, Some(success_title), error_title, cx);
-                }
-                Err(err) => {
+                let _ = window_handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
                         this.saving = false;
+                        this.memory_editor.update(cx, |editor, cx| {
+                            editor.set_text(&restored_text, window, cx);
+                        });
+                        this.history.insert(0, entry);
                         cx.notify();
                     });
+                });
 
-                    push_bot_mutation_toast(
-                        &overlays,
-                        Some(err.to_string()),
-                        None,
-                        error_title,
-                        cx,
-                    );
-                }
+                push_bot_mutation_toast(&overlays, None, Some(success_title), error_title, cx);
+            }
+            Err(err) => {
+                let _ = this.update(cx, |this, cx| {
+                    this.saving = false;
+                    cx.notify();
+                });
+
+                push_bot_mutation_toast(&overlays, Some(err.to_string()), None, error_title, cx);
             }
         })
         .detach();
@@ -300,15 +440,17 @@ impl Render for BotMemoryTab {
 
         container = container.child(
             h_between_gap(8.0)
-                .child(
-                    Button::new("bot-memory-open-home", tr!(cx, "bot.open_home_folder"))
-                        .size(UiSize::Xs)
-                        .secondary()
-                        .icon(IconName::FolderOpen)
-                        .on_click(move |_ev, _window, cx| {
-                            open_bot_home_dir(&store_home, &bot_id_home, cx);
-                        }),
-                )
+                .child(h_stack(0.0).when(self.host_id.is_none(), |el| {
+                    el.child(
+                        Button::new("bot-memory-open-home", tr!(cx, "bot.open_home_folder"))
+                            .size(UiSize::Xs)
+                            .secondary()
+                            .icon(IconName::FolderOpen)
+                            .on_click(move |_ev, _window, cx| {
+                                open_bot_home_dir(&store_home, &bot_id_home, cx);
+                            }),
+                    )
+                }))
                 .child(
                     Button::new("bot-memory-reload", tr!(cx, "bot.reload_files"))
                         .size(UiSize::Xs)

@@ -380,6 +380,38 @@ impl ShellOverlayHostView {
                 )
                 .detail(copy.detail)
             }
+            ConfirmTarget::RemoteDeleteBot {
+                host_id,
+                bot_id,
+                name,
+            } => {
+                let copy = confirm_kind_copy(&ConfirmKind::DeleteBot { name }, cx);
+
+                ConfirmSpec::new(
+                    copy.id,
+                    copy.title,
+                    copy.message,
+                    copy.confirm_label,
+                    ConfirmTone::Danger,
+                    move |_window, cx| {
+                        let remove_home_dir = overlays.read(cx).confirm_checkbox_checked();
+                        overlays.update(cx, |o, cx| o.dismiss_confirm(cx));
+
+                        spawn_remote_command_with_toast(
+                            &store,
+                            &overlays,
+                            host_id.clone(),
+                            RemoteCommand::BotDelete {
+                                bot_id: bot_id.clone(),
+                                remove_home_dir: Some(remove_home_dir),
+                            },
+                            cx,
+                        );
+                    },
+                )
+                .detail(copy.detail)
+                .checkbox(tr!(cx, "bot.delete_remove_home_checkbox"))
+            }
         };
 
         self.render_confirm_spec(spec, is_open, cx)

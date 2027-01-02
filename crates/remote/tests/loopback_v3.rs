@@ -2491,6 +2491,9 @@ async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
                 name: "Release Bot".to_string(),
                 provider_id: provider_id.clone(),
                 description: Some("Watches releases".to_string()),
+                model_override: Some("claude-sonnet-4-5".to_string()),
+                thought_level_override: Some("high".to_string()),
+                permission_mode: None,
                 avatar_emoji: None,
                 avatar_color: None,
             })
@@ -2540,7 +2543,12 @@ async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
                 schedule: BotAutomationSchedule::Hourly { minute: 0 },
                 timezone: Some("UTC".to_string()),
                 target_mode: Some(BotAutomationTargetMode::HomeChat),
+                precheck: None,
+                pipeline: None,
+                clear_precheck: false,
+                clear_pipeline: false,
                 enabled: Some(true),
+                missed_run_grace_ms: None,
             })
             .await
             .unwrap(),
@@ -2562,6 +2570,9 @@ async fn workbench_bots_mcp_diagnostics_and_admin_scope_enforcement() {
                 name: Some("Ops Bot".to_string()),
                 paused: Some(true),
                 provider_id: None,
+                model_override: None,
+                thought_level_override: None,
+                permission_mode: None,
                 avatar_emoji: None,
                 avatar_color: None,
             })

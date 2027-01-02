@@ -31,6 +31,11 @@ pub(super) enum ConfirmTarget {
         workspace_id: WorkspaceId,
         name: String,
     },
+    RemoteDeleteBot {
+        host_id: DeviceId,
+        bot_id: BotId,
+        name: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,8 +47,12 @@ pub(crate) enum TerminalControlCommand {
 #[derive(Clone, Debug)]
 pub(super) enum ActiveDialog {
     AddWorkspace,
-    BotForm(Option<BotId>),
+    BotForm {
+        host_id: Option<DeviceId>,
+        bot_id: Option<BotId>,
+    },
     BotAutomationForm {
+        host_id: Option<DeviceId>,
         bot_id: BotId,
         automation: Option<Box<BotAutomationRecord>>,
     },
@@ -78,7 +87,7 @@ impl ActiveDialog {
     pub(super) const fn ty(&self) -> ActiveDialogType {
         match self {
             Self::AddWorkspace => ActiveDialogType::AddWorkspace,
-            Self::BotForm(_) => ActiveDialogType::BotForm,
+            Self::BotForm { .. } => ActiveDialogType::BotForm,
             Self::BotAutomationForm { .. } => ActiveDialogType::BotAutomationForm,
             Self::QuickSearch => ActiveDialogType::QuickSearch,
             Self::ResumeSession { .. } => ActiveDialogType::ResumeSession,
@@ -282,16 +291,64 @@ impl ShellOverlayState {
     }
 
     pub fn open_create_bot(&mut self, cx: &mut Context<Self>) {
-        self.open_dialog(ActiveDialog::BotForm(None), true, cx);
+        self.open_dialog(
+            ActiveDialog::BotForm {
+                host_id: None,
+                bot_id: None,
+            },
+            true,
+            cx,
+        );
     }
 
     pub fn open_edit_bot(&mut self, bot_id: BotId, cx: &mut Context<Self>) {
-        self.open_dialog(ActiveDialog::BotForm(Some(bot_id)), true, cx);
+        self.open_dialog(
+            ActiveDialog::BotForm {
+                host_id: None,
+                bot_id: Some(bot_id),
+            },
+            true,
+            cx,
+        );
+    }
+
+    pub fn open_edit_remote_bot(
+        &mut self,
+        host_id: DeviceId,
+        bot_id: BotId,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog(
+            ActiveDialog::BotForm {
+                host_id: Some(host_id),
+                bot_id: Some(bot_id),
+            },
+            true,
+            cx,
+        );
     }
 
     pub fn open_create_bot_automation(&mut self, bot_id: BotId, cx: &mut Context<Self>) {
         self.open_dialog(
             ActiveDialog::BotAutomationForm {
+                host_id: None,
+                bot_id,
+                automation: None,
+            },
+            true,
+            cx,
+        );
+    }
+
+    pub fn open_create_remote_bot_automation(
+        &mut self,
+        host_id: DeviceId,
+        bot_id: BotId,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog(
+            ActiveDialog::BotAutomationForm {
+                host_id: Some(host_id),
                 bot_id,
                 automation: None,
             },
@@ -308,6 +365,25 @@ impl ShellOverlayState {
     ) {
         self.open_dialog(
             ActiveDialog::BotAutomationForm {
+                host_id: None,
+                bot_id,
+                automation: Some(Box::new(automation)),
+            },
+            true,
+            cx,
+        );
+    }
+
+    pub fn open_edit_remote_bot_automation(
+        &mut self,
+        host_id: DeviceId,
+        bot_id: BotId,
+        automation: BotAutomationRecord,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_dialog(
+            ActiveDialog::BotAutomationForm {
+                host_id: Some(host_id),
                 bot_id,
                 automation: Some(Box::new(automation)),
             },
@@ -392,6 +468,24 @@ impl ShellOverlayState {
             ConfirmTarget::RemoteDeleteWorkspace {
                 host_id,
                 workspace_id,
+                name,
+            },
+            false,
+            cx,
+        );
+    }
+
+    pub fn open_remote_delete_bot_confirm(
+        &mut self,
+        host_id: DeviceId,
+        bot_id: BotId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_confirm(
+            ConfirmTarget::RemoteDeleteBot {
+                host_id,
+                bot_id,
                 name,
             },
             false,

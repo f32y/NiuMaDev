@@ -1,16 +1,23 @@
 //! Single-owner Tokio actor managing outbound desktop-to-desktop remote peer connections,
 //! LAN mDNS discovery, mutual pairing synchronization, and multi-host catalog/feed projection.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::pending;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nmd_base::id::{ChatId, DeviceId, ProviderId, WorkspaceId};
+use nmd_base::id::{
+    BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, DeviceId, ProviderId,
+    WorkspaceId,
+};
 use nmd_base::now_ms;
 use nmd_chat::agent_client::BoxFuture;
 use nmd_chat_ui::PreparsedChatSnapshot;
 use nmd_platform::dirs::current_os_tag;
+use nmd_protocol::bot::{
+    BotAutomationPipeline, BotAutomationPrecheck, BotAutomationSchedule, BotAutomationTargetMode,
+    BotItemStatus, BotMemoryHistoryEntry, ScriptDryRunResult,
+};
 use nmd_protocol::chat::{ChatDelta, ChatSnapshot, ConversationOutline};
 use nmd_remote::{
     ClientHostEvent, ClientIdentityMeta, DirectPairTarget, DiscoveredLanHost, HostConnectionState,
@@ -22,15 +29,18 @@ use nmd_remote::{
 };
 use nmd_remote_core::duplex_tie_break_keeps_outbound;
 use nmd_remote_core::protocol::{
-    RemoteAttachResult, RemoteBotSummary, RemoteChatSummary, RemoteCommand, RemoteConnectionPath,
-    RemoteDevicePlatform, RemoteEvent, RemoteFeedEntry, RemoteHostInfo, RemoteProviderSummary,
-    RemoteWorkspaceSummary,
+    RemoteAttachResult, RemoteBotAutomationRunSummary, RemoteBotAutomationSummary,
+    RemoteBotDetailPayload, RemoteBotFileKind, RemoteBotFilesPayload, RemoteBotItemDetailPayload,
+    RemoteBotItemSummary, RemoteBotSummary, RemoteBotWriteFileResult, RemoteChatSummary,
+    RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform, RemoteEvent, RemoteFeedEntry,
+    RemoteHostInfo, RemoteProviderSummary, RemoteWorkspaceSummary,
 };
 use nmd_remote_core::sync::{
     CatalogSyncEffect, CatalogSyncInput, HostCatalogSyncEngine, SyncRpcError, SyncRpcResult,
 };
 use nmd_storage::Database;
 use nmd_storage::secret_cipher::SecretCipher;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, spawn_blocking};
@@ -100,6 +110,64 @@ pub struct DesktopRemotePeersSnapshot {
     pub discovered_peers: Vec<DesktopDiscoveredPeerEntry>,
     pub outgoing_pairing: Option<OutgoingDirectPairingState>,
     pub inbound: InboundConnectionSnapshot,
+    pub bot_detail_epochs: BTreeMap<(DeviceId, Option<BotId>), u64>,
+}
+
+impl DesktopRemotePeersSnapshot {
+    pub fn bot_detail_epoch(&self, host_id: &DeviceId, bot_id: &BotId) -> u64 {
+        let host_wide = self
+            .bot_detail_epochs
+            .get(&(host_id.clone(), None))
+            .copied()
+            .unwrap_or(0);
+
+        let per_bot = self
+            .bot_detail_epochs
+            .get(&(host_id.clone(), Some(bot_id.clone())))
+            .copied()
+            .unwrap_or(0);
+
+        host_wide.wrapping_add(per_bot)
+    }
+}
+
+pub struct RemoteBotCreateParams {
+    pub name: String,
+    pub provider_id: ProviderId,
+    pub description: Option<String>,
+    pub model_override: Option<String>,
+    pub thought_level_override: Option<String>,
+    pub permission_mode: Option<String>,
+    pub avatar_emoji: Option<String>,
+    pub avatar_color: Option<String>,
+}
+
+pub struct RemoteBotUpdateParams {
+    pub bot_id: BotId,
+    pub name: Option<String>,
+    pub paused: Option<bool>,
+    pub provider_id: Option<ProviderId>,
+    pub model_override: Option<String>,
+    pub thought_level_override: Option<String>,
+    pub permission_mode: Option<String>,
+    pub avatar_emoji: Option<String>,
+    pub avatar_color: Option<String>,
+}
+
+pub struct RemoteBotAutomationUpsertParams {
+    pub automation_id: Option<BotAutomationId>,
+    pub bot_id: BotId,
+    pub name: String,
+    pub prompt: String,
+    pub schedule: BotAutomationSchedule,
+    pub timezone: Option<String>,
+    pub target_mode: Option<BotAutomationTargetMode>,
+    pub precheck: Option<BotAutomationPrecheck>,
+    pub pipeline: Option<BotAutomationPipeline>,
+    pub clear_precheck: bool,
+    pub clear_pipeline: bool,
+    pub enabled: Option<bool>,
+    pub missed_run_grace_ms: Option<u64>,
 }
 
 enum PeerActorCommand {
@@ -526,16 +594,286 @@ impl DesktopRemoteClientManager {
         serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
     }
 
+    async fn request_typed<T: DeserializeOwned>(
+        &self,
+        host_id: DeviceId,
+        command: RemoteCommand,
+    ) -> Result<T, RemoteTransportError> {
+        let value = self.request(host_id, command).await?;
+
+        serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
+    }
+
     pub async fn outline(
         &self,
         host_id: DeviceId,
         chat_id: ChatId,
     ) -> Result<ConversationOutline, RemoteTransportError> {
-        let value = self
-            .request(host_id, RemoteCommand::ChatOutline { chat_id })
+        self.request_typed(host_id, RemoteCommand::ChatOutline { chat_id })
+            .await
+    }
+
+    pub async fn open_bot_home_chat(
+        &self,
+        host_id: DeviceId,
+        bot_id: BotId,
+    ) -> Result<RemoteChatSummary, RemoteTransportError> {
+        self.request_typed(host_id, RemoteCommand::BotOpenHomeChat { bot_id })
+            .await
+    }
+
+    pub async fn get_bot_detail(
+        &self,
+        host_id: DeviceId,
+        bot_id: BotId,
+    ) -> Result<RemoteBotDetailPayload, RemoteTransportError> {
+        self.request_typed(host_id, RemoteCommand::BotGetDetail { bot_id })
+            .await
+    }
+
+    pub async fn create_bot(
+        &self,
+        host_id: DeviceId,
+        params: RemoteBotCreateParams,
+    ) -> Result<RemoteBotSummary, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotCreate {
+                name: params.name,
+                provider_id: params.provider_id,
+                description: params.description,
+                model_override: params.model_override,
+                thought_level_override: params.thought_level_override,
+                permission_mode: params.permission_mode,
+                avatar_emoji: params.avatar_emoji,
+                avatar_color: params.avatar_color,
+            },
+        )
+        .await
+    }
+
+    pub async fn update_bot(
+        &self,
+        host_id: DeviceId,
+        params: RemoteBotUpdateParams,
+    ) -> Result<RemoteBotSummary, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotUpdate {
+                bot_id: params.bot_id,
+                name: params.name,
+                paused: params.paused,
+                provider_id: params.provider_id,
+                model_override: params.model_override,
+                thought_level_override: params.thought_level_override,
+                permission_mode: params.permission_mode,
+                avatar_emoji: params.avatar_emoji,
+                avatar_color: params.avatar_color,
+            },
+        )
+        .await
+    }
+
+    pub async fn create_bot_item(
+        &self,
+        host_id: DeviceId,
+        bot_id: BotId,
+        title: String,
+        description: String,
+    ) -> Result<RemoteBotItemSummary, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotCreateItem {
+                bot_id,
+                title,
+                description,
+                done_means: String::new(),
+                status: Some(BotItemStatus::Planned),
+                origin_chat_id: None,
+            },
+        )
+        .await
+    }
+
+    pub async fn get_bot_item_detail(
+        &self,
+        host_id: DeviceId,
+        item_id: BotItemId,
+    ) -> Result<RemoteBotItemDetailPayload, RemoteTransportError> {
+        self.request_typed(host_id, RemoteCommand::BotGetItemDetail { item_id })
+            .await
+    }
+
+    pub async fn answer_bot_item(
+        &self,
+        host_id: DeviceId,
+        item_id: BotItemId,
+        answer_text: String,
+        expected_version: Option<u64>,
+    ) -> Result<RemoteBotItemSummary, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotAnswerItem {
+                item_id,
+                answer_text,
+                expected_version,
+            },
+        )
+        .await
+    }
+
+    pub async fn update_bot_item_status(
+        &self,
+        host_id: DeviceId,
+        item_id: BotItemId,
+        status: BotItemStatus,
+        expected_version: Option<u64>,
+    ) -> Result<RemoteBotItemSummary, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotUpdateItemStatus {
+                item_id,
+                status,
+                expected_version,
+            },
+        )
+        .await
+    }
+
+    pub async fn set_bot_automation_enabled(
+        &self,
+        host_id: DeviceId,
+        automation_id: BotAutomationId,
+        enabled: bool,
+    ) -> Result<RemoteBotAutomationSummary, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotSetAutomationEnabled {
+                automation_id,
+                enabled,
+            },
+        )
+        .await
+    }
+
+    pub async fn run_bot_automation_now(
+        &self,
+        host_id: DeviceId,
+        automation_id: BotAutomationId,
+    ) -> Result<RemoteBotAutomationRunSummary, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotRunAutomationNow { automation_id },
+        )
+        .await
+    }
+
+    pub async fn cancel_bot_automation_run(
+        &self,
+        host_id: DeviceId,
+        run_id: BotAutomationRunId,
+    ) -> Result<bool, RemoteTransportError> {
+        self.request_typed(host_id, RemoteCommand::BotCancelAutomationRun { run_id })
+            .await
+    }
+
+    pub async fn upsert_bot_automation(
+        &self,
+        host_id: DeviceId,
+        params: RemoteBotAutomationUpsertParams,
+    ) -> Result<RemoteBotAutomationSummary, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotAutomationUpsert {
+                automation_id: params.automation_id,
+                bot_id: params.bot_id,
+                name: params.name,
+                prompt: params.prompt,
+                schedule: params.schedule,
+                timezone: params.timezone,
+                target_mode: params.target_mode,
+                precheck: params.precheck,
+                pipeline: params.pipeline,
+                clear_precheck: params.clear_precheck,
+                clear_pipeline: params.clear_pipeline,
+                enabled: params.enabled,
+                missed_run_grace_ms: params.missed_run_grace_ms,
+            },
+        )
+        .await
+    }
+
+    pub async fn delete_bot_automation(
+        &self,
+        host_id: DeviceId,
+        automation_id: BotAutomationId,
+    ) -> Result<(), RemoteTransportError> {
+        let _ = self
+            .request(
+                host_id,
+                RemoteCommand::BotAutomationDelete { automation_id },
+            )
             .await?;
 
-        serde_json::from_value(value).map_err(|err| RemoteTransportError::Core(err.into()))
+        Ok(())
+    }
+
+    pub async fn dry_run_bot_automation_script(
+        &self,
+        host_id: DeviceId,
+        bot_id: BotId,
+        precheck: BotAutomationPrecheck,
+        pipeline: Option<BotAutomationPipeline>,
+    ) -> Result<ScriptDryRunResult, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotDryRunAutomationScript {
+                bot_id,
+                precheck,
+                pipeline,
+            },
+        )
+        .await
+    }
+
+    pub async fn read_bot_files(
+        &self,
+        host_id: DeviceId,
+        bot_id: BotId,
+    ) -> Result<RemoteBotFilesPayload, RemoteTransportError> {
+        self.request_typed(host_id, RemoteCommand::BotReadFiles { bot_id })
+            .await
+    }
+
+    pub async fn write_bot_file(
+        &self,
+        host_id: DeviceId,
+        bot_id: BotId,
+        file: RemoteBotFileKind,
+        content: String,
+    ) -> Result<RemoteBotWriteFileResult, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotWriteFile {
+                bot_id,
+                file,
+                content,
+            },
+        )
+        .await
+    }
+
+    pub async fn undo_bot_memory_history(
+        &self,
+        host_id: DeviceId,
+        bot_id: BotId,
+        history_id: i64,
+    ) -> Result<BotMemoryHistoryEntry, RemoteTransportError> {
+        self.request_typed(
+            host_id,
+            RemoteCommand::BotUndoMemoryHistory { bot_id, history_id },
+        )
+        .await
     }
 
     pub fn shutdown(&self) {
@@ -552,6 +890,7 @@ struct PeerManagerActor {
     http_client: reqwest::Client,
     clients: HashMap<DeviceId, RemoteHostClient>,
     connection_epochs: HashMap<DeviceId, u64>,
+    bot_detail_epochs: BTreeMap<(DeviceId, Option<BotId>), u64>,
     online_peers: HashSet<DeviceId>,
     chat_deltas: HashMap<(DeviceId, ChatId), broadcast::Sender<ChatDelta>>,
     catalog: HostCatalogSyncEngine,
@@ -590,6 +929,7 @@ impl PeerManagerActor {
             http_client: reqwest::Client::new(),
             clients: HashMap::new(),
             connection_epochs: HashMap::new(),
+            bot_detail_epochs: BTreeMap::new(),
             online_peers: HashSet::new(),
             chat_deltas: HashMap::new(),
             catalog: HostCatalogSyncEngine::new(),
@@ -724,6 +1064,15 @@ impl PeerManagerActor {
                                         let _ = tx.send(delta.clone());
                                     }
                                 }
+                            } else if let RemoteEvent::BotDetailChanged { ref bot_id } = *event {
+                                let epoch = self
+                                    .bot_detail_epochs
+                                    .entry((host_id.clone(), bot_id.clone()))
+                                    .or_insert(0);
+                                *epoch = epoch.wrapping_add(1);
+                                self.publish_snapshot();
+
+                                continue;
                             }
 
                             self.step_catalog(CatalogSyncInput::IncomingEvent { host_id, event });
@@ -1447,6 +1796,7 @@ impl PeerManagerActor {
             discovered_peers,
             outgoing_pairing: self.outgoing_pairing.clone(),
             inbound: self.inbound_snapshot.clone(),
+            bot_detail_epochs: self.bot_detail_epochs.clone(),
         };
 
         self.snapshot_tx.send_if_modified(|current| {

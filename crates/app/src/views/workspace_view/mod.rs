@@ -28,7 +28,7 @@ use gpui::{
     div, px,
 };
 use nmd_app_core::{LifecycleEffect, LifecycleRequest, ToastMessage};
-use nmd_base::id::{ChatId, DeviceId, ProviderId, SubagentId, TerminalId, WorkspaceId};
+use nmd_base::id::{BotId, ChatId, DeviceId, ProviderId, SubagentId, TerminalId, WorkspaceId};
 use nmd_chat_core::{PrependOutcome, PrependRejectReason, TranscriptStreamKey};
 use nmd_chat_ui::{
     BackgroundTaskSheet, ChatTranscriptHost, ChatView, ExternalSyncBannerHandlers, MinimapView,
@@ -189,6 +189,9 @@ pub(crate) struct WorkspaceView {
     active_chat_id: Option<ChatId>,
     active_remote_host: Option<DeviceId>,
     active_remote_chat: Option<(DeviceId, ChatId)>,
+    active_remote_bot: Option<(DeviceId, BotId)>,
+    remote_bot_panel_open: bool,
+    remote_bot_panel_maximized: bool,
     active_remote_peer_online: bool,
     active_remote_branch: Option<WorkspaceGitBranch>,
     active_remote_empty_summary: Option<(String, HostConnectionState, bool)>,
@@ -420,6 +423,9 @@ impl WorkspaceView {
             active_chat_id: None,
             active_remote_host,
             active_remote_chat: None,
+            active_remote_bot: None,
+            remote_bot_panel_open: false,
+            remote_bot_panel_maximized: false,
             active_remote_peer_online: false,
             active_remote_branch: None,
             active_remote_empty_summary: None,
@@ -1475,8 +1481,18 @@ impl WorkspaceView {
 impl Render for WorkspaceView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_remote = self.is_remote_mode();
-        let show_right =
-            !is_remote && self.right_panel.open && self.last_slice.active_terminal.is_none();
+
+        let (show_right, right_maximized) = if is_remote {
+            (
+                self.active_remote_bot.is_some() && self.remote_bot_panel_open,
+                self.remote_bot_panel_maximized,
+            )
+        } else {
+            (
+                self.right_panel.open && self.last_slice.active_terminal.is_none(),
+                self.right_panel.maximized,
+            )
+        };
 
         let outer = div()
             .relative()
@@ -1486,7 +1502,7 @@ impl Render for WorkspaceView {
             .pr(px(INSET_MARGIN))
             .bg(cx.theme().bg_frame);
 
-        if show_right && self.right_panel.maximized {
+        if show_right && right_maximized {
             return outer
                 .child(PaneSlot::fill(self.right_sidebar.clone()))
                 .children(

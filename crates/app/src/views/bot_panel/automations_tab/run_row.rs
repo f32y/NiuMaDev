@@ -369,6 +369,7 @@ pub(super) fn render_run_row(
         .flatten()
         .map(|chat_id| {
             let chat_name = resolve_bot_chat_display_name(
+                tab.host_id.as_ref(),
                 &chat_id,
                 &tab.bot_id,
                 Some(automation_name),
@@ -379,6 +380,7 @@ pub(super) fn render_run_row(
             bot_open_chat_button(
                 SharedString::from(format!("bot-run-chat-{}", run.id.as_str())),
                 chat_name,
+                tab.host_id.clone(),
                 chat_id,
                 tab.bot_id.clone(),
                 tab.store.clone(),
@@ -423,6 +425,7 @@ pub(super) fn render_run_row(
             links_row = links_row.child(bot_open_chat_button(
                 SharedString::from(format!("bot-run-link-{}-{idx}", run.id.as_str())),
                 chat_name,
+                tab.host_id.clone(),
                 chat_id,
                 tab.bot_id.clone(),
                 tab.store.clone(),
@@ -610,6 +613,7 @@ fn render_pipeline_item_run(
                             run_id.as_str()
                         )),
                         tr!(cx, "bot.summary_chat_label").to_string(),
+                        tab.host_id.clone(),
                         chat_id,
                         tab.bot_id.clone(),
                         tab.store.clone(),
@@ -691,6 +695,7 @@ fn render_pipeline_task_run(
                             run_id.as_str()
                         )),
                         task.target_name.clone(),
+                        tab.host_id.clone(),
                         chat_id,
                         tab.bot_id.clone(),
                         tab.store.clone(),

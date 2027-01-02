@@ -442,23 +442,49 @@ impl ShellOverlayHostView {
                 let d = self.ensure_add_workspace(window, cx);
                 d.update(cx, |d, cx| d.focus_on_open(window, cx));
             }
-            ActiveDialog::BotForm(bot_id) => {
-                if !self.store.read(cx).bots_enabled() {
+            ActiveDialog::BotForm { host_id, bot_id } => {
+                let local_enabled = self.store.read(cx).bots_enabled();
+
+                let any_remote_enabled = self
+                    .store
+                    .read(cx)
+                    .remote_peers_store()
+                    .read(cx)
+                    .snapshot()
+                    .peers
+                    .iter()
+                    .any(|p| p.bots_enabled);
+
+                if host_id.is_none() && !local_enabled && !any_remote_enabled {
                     self.overlays.update(cx, |o, cx| o.dismiss_dialogs(cx));
                     return;
                 }
+
                 let d = self.ensure_bot_form(window, cx);
-                d.update(cx, |d, cx| d.open_for_bot(bot_id, window, cx));
+                d.update(cx, |d, cx| {
+                    d.open_for_bot_target(host_id, bot_id, window, cx);
+                });
             }
-            ActiveDialog::BotAutomationForm { bot_id, automation } => {
-                if !self.store.read(cx).bots_enabled() {
+            ActiveDialog::BotAutomationForm {
+                host_id,
+                bot_id,
+                automation,
+            } => {
+                if host_id.is_none() && !self.store.read(cx).bots_enabled() {
                     self.overlays.update(cx, |o, cx| o.dismiss_dialogs(cx));
                     return;
                 }
 
                 let d = self.ensure_bot_automation_form(cx);
+
                 d.update(cx, |d, cx| {
-                    d.open_for_automation(bot_id, automation.map(|a| *a), window, cx);
+                    d.open_for_automation_target(
+                        host_id,
+                        bot_id,
+                        automation.map(|a| *a),
+                        window,
+                        cx,
+                    );
                 });
             }
             ActiveDialog::QuickSearch => {

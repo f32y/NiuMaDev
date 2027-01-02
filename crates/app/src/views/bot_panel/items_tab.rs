@@ -2,6 +2,7 @@
 //! status filters, inline item creation, quick status toggles, and expandable timelines.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
@@ -11,7 +12,7 @@ use gpui::{
     div, px,
 };
 use nmd_base::FieldUpdate;
-use nmd_base::id::{BotId, BotItemId};
+use nmd_base::id::{BotId, BotItemId, DeviceId};
 use nmd_bot::{BotItemDetail, BotItemRef, CreateBotItemRequest, UpdateBotItemRequest};
 use nmd_i18n::tr;
 use nmd_protocol::bot::{BotActorType, BotItemEventType, BotItemRecord, BotItemStatus};
@@ -23,13 +24,15 @@ use nmd_ui::{
 };
 use serde_json::Value;
 
-use crate::app_runtime::now_ms;
+use crate::app_runtime::{call_tokio, now_ms};
 use crate::app_state::{AppState, BotItemsStore, format_relative_time};
 use crate::views::ShellOverlayState;
 use crate::views::bot_panel::{
     bot_card, bot_card_section, bot_empty_state, bot_new_toggle_button, bot_open_chat_button,
-    observe_active_bot_store, resolve_bot_chat_display_name, spawn_bot_mutation,
+    bump_remote_bot_detail_if_ok, observe_active_bot_store, remote_item_to_record,
+    resolve_bot_chat_display_name, spawn_bot_mutation,
 };
+use crate::views::view_helpers::observe_active_theme_locale;
 
 const ITEM_FILTERS: [Option<BotItemStatus>; 7] = [
     None,
@@ -42,12 +45,15 @@ const ITEM_FILTERS: [Option<BotItemStatus>; 7] = [
 ];
 
 pub(super) struct BotItemsTab {
+    host_id: Option<DeviceId>,
     bot_id: BotId,
     store: Entity<AppState>,
     bot_items_store: Entity<BotItemsStore>,
     overlays: Entity<ShellOverlayState>,
     active: bool,
     last_items_revision: u64,
+    remote_items: Vec<BotItemRecord>,
+    remote_version: u64,
     item_filter: Option<BotItemStatus>,
     cached_items_key: (u64, Option<BotItemStatus>),
     cached_needs_you: Rc<[BotItemRecord]>,
@@ -66,6 +72,7 @@ pub(super) struct BotItemsTab {
 
 impl BotItemsTab {
     pub(super) fn new(
+        host_id: Option<DeviceId>,
         bot_id: BotId,
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
@@ -82,20 +89,29 @@ impl BotItemsTab {
         let answer_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.item_answer_placeholder")));
 
-        let subscriptions = observe_active_bot_store(
-            &bot_items_store,
-            |this: &Self| this.active,
-            Self::sync_from_store,
-            cx,
-        );
+        let subscriptions = if host_id.is_some() {
+            let [theme_sub, locale_sub] =
+                observe_active_theme_locale(cx, |this: &Self| this.active);
+            vec![theme_sub, locale_sub]
+        } else {
+            observe_active_bot_store(
+                &bot_items_store,
+                |this: &Self| this.active,
+                Self::sync_from_store,
+                cx,
+            )
+        };
 
         let mut tab = Self {
+            host_id,
             bot_id,
             store,
             bot_items_store,
             overlays,
             active,
             last_items_revision,
+            remote_items: Vec::new(),
+            remote_version: 0,
             item_filter: None,
             cached_items_key: (u64::MAX, None),
             cached_needs_you: Rc::from([]),
@@ -116,6 +132,20 @@ impl BotItemsTab {
         tab
     }
 
+    pub(super) fn set_remote_items(&mut self, items: Vec<BotItemRecord>, cx: &mut Context<Self>) {
+        if self.remote_items == items {
+            return;
+        }
+
+        self.remote_items = items;
+        self.remote_version = self.remote_version.wrapping_add(1);
+        self.ensure_cache(cx);
+
+        if self.active {
+            cx.notify();
+        }
+    }
+
     pub(super) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
         if self.active == active {
             return;
@@ -130,6 +160,10 @@ impl BotItemsTab {
     }
 
     fn sync_from_store(&mut self, cx: &Context<Self>) -> bool {
+        if self.host_id.is_some() {
+            return self.ensure_cache(cx);
+        }
+
         let rev = self.bot_items_store.read(cx).revision();
 
         if rev == self.last_items_revision {
@@ -137,30 +171,49 @@ impl BotItemsTab {
         }
 
         self.last_items_revision = rev;
+
         self.ensure_cache(cx)
     }
 
     fn ensure_cache(&mut self, cx: &Context<Self>) -> bool {
-        let key = (self.last_items_revision, self.item_filter);
+        let rev = if self.host_id.is_some() {
+            self.remote_version
+        } else {
+            self.last_items_revision
+        };
+
+        let key = (rev, self.item_filter);
 
         if self.cached_items_key == key {
             return false;
         }
 
         self.cached_items_key = key;
-        let snapshot = self.bot_items_store.read(cx).snapshot();
         let mut needs_you = Vec::new();
         let mut filtered = Vec::new();
 
-        for item in &snapshot.items {
-            if item.bot_id != self.bot_id {
-                continue;
+        if self.host_id.is_some() {
+            for item in &self.remote_items {
+                if item.status == BotItemStatus::NeedsYou {
+                    needs_you.push(item.clone());
+                }
+                if self.item_filter.is_none_or(|status| item.status == status) {
+                    filtered.push(item.clone());
+                }
             }
-            if item.status == BotItemStatus::NeedsYou {
-                needs_you.push(item.clone());
-            }
-            if self.item_filter.is_none_or(|status| item.status == status) {
-                filtered.push(item.clone());
+        } else {
+            let snapshot = self.bot_items_store.read(cx).snapshot();
+
+            for item in &snapshot.items {
+                if item.bot_id != self.bot_id {
+                    continue;
+                }
+                if item.status == BotItemStatus::NeedsYou {
+                    needs_you.push(item.clone());
+                }
+                if self.item_filter.is_none_or(|status| item.status == status) {
+                    filtered.push(item.clone());
+                }
             }
         }
 
@@ -225,6 +278,7 @@ impl BotItemsTab {
                     )
                     .when_some(item.origin_chat_id.clone(), |el, chat_id| {
                         let chat_name = resolve_bot_chat_display_name(
+                            self.host_id.as_ref(),
                             &chat_id,
                             &self.bot_id,
                             Some(&item.title),
@@ -235,6 +289,7 @@ impl BotItemsTab {
                         el.child(bot_open_chat_button(
                             SharedString::from(format!("bot-item-open-chat-{}", item.id.as_str())),
                             chat_name,
+                            self.host_id.clone(),
                             chat_id,
                             self.bot_id.clone(),
                             self.store.clone(),
@@ -549,27 +604,57 @@ impl BotItemsTab {
 
         if !self.loading_item_details.contains(&item_id) {
             self.loading_item_details.insert(item_id.clone());
-            let runtime = self.store.read(cx).runtime().clone();
             let target_id = item_id.clone();
-            let fut = runtime.call_bot_service(cx, move |svc| async move {
-                svc.get_item_detail(BotItemRef::Id(item_id)).await
-            });
 
-            cx.spawn(async move |this, cx| {
-                let res = fut.await;
-
-                let _ = this.update(cx, |this, cx| {
-                    this.loading_item_details.remove(&target_id);
-                    if let Ok(detail) = res {
-                        this.item_details.insert(target_id, detail);
-                    }
-                    cx.notify();
+            if let Some(host_id) = self.host_id.clone() {
+                if let Some(manager) = self.store.read(cx).runtime().remote_peers() {
+                    let fut = call_tokio(cx, "remote get bot item detail failed", async move {
+                        manager
+                            .get_bot_item_detail(host_id, item_id)
+                            .await
+                            .map(|payload| BotItemDetail {
+                                item: remote_item_to_record(&payload.item),
+                                events: payload.events,
+                            })
+                            .map_err(anyhow::Error::from)
+                    });
+                    self.spawn_item_detail_fetch(target_id, fut, cx);
+                } else {
+                    self.loading_item_details.remove(&target_id);
+                }
+            } else {
+                let runtime = self.store.read(cx).runtime().clone();
+                let fut = runtime.call_bot_service(cx, move |svc| async move {
+                    svc.get_item_detail(BotItemRef::Id(item_id)).await
                 });
-            })
-            .detach();
+                self.spawn_item_detail_fetch(target_id, fut, cx);
+            }
         }
 
         cx.notify();
+    }
+
+    fn spawn_item_detail_fetch<E, Fut>(
+        &self,
+        target_id: BotItemId,
+        fut: Fut,
+        cx: &mut Context<Self>,
+    ) where
+        E: 'static,
+        Fut: Future<Output = Result<BotItemDetail, E>> + 'static,
+    {
+        cx.spawn(async move |this, cx| {
+            let res = fut.await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.loading_item_details.remove(&target_id);
+                if let Ok(detail) = res {
+                    this.item_details.insert(target_id, detail);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn submit_create_item(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -580,6 +665,43 @@ impl BotItemsTab {
         }
 
         let description = self.new_item_desc.read(cx).text().trim().to_string();
+
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            let bot_id = self.bot_id.clone();
+            self.busy = true;
+            self.new_item_title
+                .update(cx, |input, cx| input.clear(window, cx));
+            self.new_item_desc
+                .update(cx, |input, cx| input.clear(window, cx));
+            self.show_new_item_form = false;
+            cx.notify();
+
+            let fut = call_tokio(cx, "remote create bot item failed", async move {
+                manager
+                    .create_bot_item(host_id, bot_id, title, description)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                Some(tr!(cx, "bot.item_created_toast")),
+                |this, res, cx| {
+                    this.busy = false;
+                    bump_remote_bot_detail_if_ok(&this.store, res, cx);
+                    cx.notify();
+                },
+                cx,
+            );
+
+            return;
+        }
+
         let runtime = self.store.read(cx).runtime().clone();
 
         let request = CreateBotItemRequest {
@@ -630,6 +752,38 @@ impl BotItemsTab {
             return;
         }
 
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            self.busy = true;
+            self.answer_input
+                .update(cx, |input, cx| input.clear(window, cx));
+            cx.notify();
+
+            let fut = call_tokio(cx, "remote answer bot item task failed", async move {
+                manager
+                    .answer_bot_item(host_id, item_id, answer_text, expected_version)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                Some(tr!(cx, "bot.item_answered_toast")),
+                |this, res, cx| {
+                    this.busy = false;
+                    bump_remote_bot_detail_if_ok(&this.store, res, cx);
+                    cx.notify();
+                },
+                cx,
+            );
+
+            return;
+        }
+
         let runtime = self.store.read(cx).runtime().clone();
         self.busy = true;
         self.answer_input
@@ -667,6 +821,36 @@ impl BotItemsTab {
         expected_version: u64,
         cx: &mut Context<Self>,
     ) {
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            let fut = call_tokio(
+                cx,
+                "remote update bot item status task failed",
+                async move {
+                    manager
+                        .update_bot_item_status(host_id, item_id, status, Some(expected_version))
+                        .await
+                        .map_err(anyhow::Error::from)
+                },
+            );
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                None,
+                |this, res, cx| {
+                    bump_remote_bot_detail_if_ok(&this.store, res, cx);
+                    cx.notify();
+                },
+                cx,
+            );
+
+            return;
+        }
+
         let runtime = self.store.read(cx).runtime().clone();
 
         let request = UpdateBotItemRequest {

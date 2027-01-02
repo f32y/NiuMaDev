@@ -13,7 +13,7 @@ use gpui::{
 };
 use nmd_base::FieldUpdate;
 use nmd_base::format::truncate_chars_ascii_ellipsis;
-use nmd_base::id::{BotAutomationId, BotId, ProviderId};
+use nmd_base::id::{BotAutomationId, BotId, DeviceId, ProviderId};
 use nmd_bot::{
     CreateBotAutomationRequest, ScriptDryRunResult, ScriptEvaluation, UpdateBotAutomationRequest,
     validate_schedule,
@@ -28,6 +28,7 @@ use nmd_protocol::bot::{
     MAX_BOT_PIPELINE_TASK_TIMEOUT_SECS, MAX_BOT_PRECHECK_TIMEOUT_SECS,
     MIN_BOT_PIPELINE_TASK_TIMEOUT_SECS,
 };
+use nmd_remote_core::protocol::RemoteProviderSummary;
 use nmd_ui::{
     ActiveTheme, AsyncWeakEntity, Badge, Button, Disableable, FormField, Icon, IconButton,
     IconName, ModalDialog, ModalFooter, OVERLAY_PRIORITY_DIALOG_SELECT, SegmentOption,
@@ -36,16 +37,17 @@ use nmd_ui::{
     text_el, tooltip_text, v_stack,
 };
 
-use crate::app_runtime::{call_tokio, now_ms};
+use crate::app_runtime::{RemoteBotAutomationUpsertParams, call_tokio, now_ms};
 use crate::app_state::AppState;
 use crate::views::ShellOverlayState;
 use crate::views::bot_panel::model_options::{
     BotModelOptionsCache, defer_ensure_bot_provider_models_loaded,
-    ensure_bot_provider_models_loaded, reconcile_thought_override_for_model,
+    ensure_bot_provider_models_loaded, reconcile_thought_override_for_target,
     render_bot_model_select, render_bot_thought_select,
 };
 use crate::views::bot_panel::{
-    bot_card_section, bot_labeled_field, selectable_bot_providers, spawn_bot_mutation,
+    bot_card_section, bot_labeled_field, bump_remote_bot_detail_if_ok,
+    selectable_bot_providers_for_target, spawn_bot_mutation,
 };
 use crate::views::shell_overlays::OverlayToastExt;
 
@@ -626,6 +628,7 @@ impl AutomationFormState {
     fn build_pipeline(
         &self,
         store: &AppState,
+        host_id: Option<&DeviceId>,
         providers: &[(ProviderId, String)],
         cx: &App,
     ) -> Option<BotAutomationPipeline> {
@@ -662,8 +665,9 @@ impl AutomationFormState {
                 .filter(|s| !s.is_empty())
                 .map(str::to_string);
 
-            let thought_level_override = reconcile_thought_override_for_model(
+            let thought_level_override = reconcile_thought_override_for_target(
                 store,
+                host_id,
                 Some(&provider_id),
                 model_override.as_deref(),
                 draft.thought_level_override.as_deref(),
@@ -730,12 +734,15 @@ impl AutomationFormState {
 pub(crate) struct BotAutomationFormDialog {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
+    host_id: Option<DeviceId>,
     bot_id: Option<BotId>,
     form: Option<AutomationFormState>,
     busy: bool,
     open: bool,
     last_providers_revision: u64,
     last_health_refreshing_revision: u64,
+    last_remote_peers_revision: u64,
+    last_remote_providers: Vec<RemoteProviderSummary>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -745,12 +752,17 @@ impl BotAutomationFormDialog {
         overlays: Entity<ShellOverlayState>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (last_providers_revision, health_store) = {
+        let (last_providers_revision, health_store, remote_peers) = {
             let s = store.read(cx);
-            (s.providers_revision(), s.provider_health_store().clone())
+            (
+                s.providers_revision(),
+                s.provider_health_store().clone(),
+                s.remote_peers_store().clone(),
+            )
         };
 
         let last_health_refreshing_revision = health_store.read(cx).refreshing_revision();
+        let last_remote_peers_revision = remote_peers.read(cx).revision();
 
         let store_sub = cx.observe(&store, |this, store, cx| {
             let rev = store.read(cx).providers_revision();
@@ -761,7 +773,7 @@ impl BotAutomationFormDialog {
 
             this.last_providers_revision = rev;
 
-            if this.open {
+            if this.open && this.host_id.is_none() {
                 cx.notify();
             }
         });
@@ -775,7 +787,36 @@ impl BotAutomationFormDialog {
 
             this.last_health_refreshing_revision = rev;
 
-            if this.open {
+            if this.open && this.host_id.is_none() {
+                cx.notify();
+            }
+        });
+
+        let remote_peers_sub = cx.observe(&remote_peers, |this, rp, cx| {
+            let rev = rp.read(cx).revision();
+
+            if rev == this.last_remote_peers_revision {
+                return;
+            }
+
+            this.last_remote_peers_revision = rev;
+
+            if !this.open {
+                return;
+            }
+
+            let Some(host_id) = this.host_id.as_ref() else {
+                return;
+            };
+
+            let next_providers = rp
+                .read(cx)
+                .peer(host_id)
+                .map(|p| p.providers.clone())
+                .unwrap_or_default();
+
+            if this.last_remote_providers != next_providers {
+                this.last_remote_providers = next_providers;
                 cx.notify();
             }
         });
@@ -795,13 +836,22 @@ impl BotAutomationFormDialog {
         Self {
             store,
             overlays,
+            host_id: None,
             bot_id: None,
             form: None,
             busy: false,
             open: false,
             last_providers_revision,
             last_health_refreshing_revision,
-            _subscriptions: vec![store_sub, health_sub, theme_sub, locale_sub],
+            last_remote_peers_revision,
+            last_remote_providers: Vec::new(),
+            _subscriptions: vec![
+                store_sub,
+                health_sub,
+                remote_peers_sub,
+                theme_sub,
+                locale_sub,
+            ],
         }
     }
 
@@ -816,10 +866,27 @@ impl BotAutomationFormDialog {
     }
 
     fn available_providers(&self, cx: &App) -> Vec<(ProviderId, String)> {
-        selectable_bot_providers(self.store.read(cx))
+        selectable_bot_providers_for_target(self.store.read(cx), self.host_id.as_ref(), cx)
     }
 
     fn default_provider_id(&self, cx: &App) -> Option<ProviderId> {
+        if let Some(ref host_id) = self.host_id {
+            let rp_store = self.store.read(cx).remote_peers_store().clone();
+            let rp = rp_store.read(cx);
+
+            return self
+                .bot_id
+                .as_ref()
+                .and_then(|id| rp.remote_bot(host_id, id))
+                .map(|summary| summary.provider_id.clone())
+                .or_else(|| {
+                    self.available_providers(cx)
+                        .into_iter()
+                        .next()
+                        .map(|(id, _)| id)
+                });
+        }
+
         let store = self.store.read(cx);
 
         self.bot_id
@@ -830,8 +897,9 @@ impl BotAutomationFormDialog {
             .or_else(|| store.providers().first().map(|p| p.id.clone()))
     }
 
-    pub(crate) fn open_for_automation(
+    pub(crate) fn open_for_automation_target(
         &mut self,
+        host_id: Option<DeviceId>,
         bot_id: BotId,
         automation: Option<BotAutomationRecord>,
         window: &mut Window,
@@ -839,10 +907,25 @@ impl BotAutomationFormDialog {
     ) {
         self.open = true;
         self.busy = false;
+        self.host_id = host_id.clone();
+
+        self.last_remote_providers = host_id
+            .as_ref()
+            .and_then(|hid| {
+                self.store
+                    .read(cx)
+                    .remote_peers_store()
+                    .read(cx)
+                    .peer(hid)
+                    .map(|p| p.providers.clone())
+            })
+            .unwrap_or_default();
+
         self.bot_id = Some(bot_id);
         dismiss_active_select(cx);
 
         let default_provider = self.default_provider_id(cx);
+
         let mut form = self
             .form
             .take()
@@ -853,16 +936,18 @@ impl BotAutomationFormDialog {
             None => form.reset_for_create(default_provider.clone(), window, cx),
         }
 
-        // Kick off silent model discovery for any target providers without a cached model list.
+        // Kick off silent model discovery for any local target providers without a cached model list.
         let mut providers_to_warm: HashSet<ProviderId> = HashSet::new();
 
-        if let Some(pid) = default_provider {
-            providers_to_warm.insert(pid);
-        }
+        if host_id.is_none() {
+            if let Some(pid) = default_provider {
+                providers_to_warm.insert(pid);
+            }
 
-        for target in &form.targets {
-            if let Some(pid) = &target.provider_id {
-                providers_to_warm.insert(pid.clone());
+            for target in &form.targets {
+                if let Some(pid) = &target.provider_id {
+                    providers_to_warm.insert(pid.clone());
+                }
             }
         }
 
@@ -897,10 +982,53 @@ impl BotAutomationFormDialog {
 
         let pipeline = if form.is_pipeline {
             let providers = self.available_providers(cx);
-            form.build_pipeline(self.store.read(cx), &providers, cx)
+            form.build_pipeline(self.store.read(cx), self.host_id.as_ref(), &providers, cx)
         } else {
             None
         };
+
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            if let Some(form) = self.form.as_mut() {
+                form.dry_running = true;
+            }
+
+            cx.notify();
+
+            let fut = call_tokio(
+                cx,
+                "remote dry run bot automation script failed",
+                async move {
+                    manager
+                        .dry_run_bot_automation_script(host_id, bot_id, precheck, pipeline)
+                        .await
+                        .map_err(anyhow::Error::from)
+                },
+            );
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                None,
+                |this, res, cx| {
+                    if let Some(form) = this.form.as_mut() {
+                        form.dry_running = false;
+
+                        if let Ok(preview) = res {
+                            form.dry_run_result = Some(preview);
+                        }
+                    }
+
+                    cx.notify();
+                },
+                cx,
+            );
+
+            return;
+        }
 
         let scheduler = self.store.read(cx).runtime().automation_scheduler();
 
@@ -967,7 +1095,9 @@ impl BotAutomationFormDialog {
         let pipeline = if form.is_pipeline {
             let providers = self.available_providers(cx);
 
-            let Some(built) = form.build_pipeline(self.store.read(cx), &providers, cx) else {
+            let Some(built) =
+                form.build_pipeline(self.store.read(cx), self.host_id.as_ref(), &providers, cx)
+            else {
                 let msg = tr!(cx, "bot.automation_validation_targets_required");
                 self.overlays.toast_err(msg, None, cx);
                 return;
@@ -992,8 +1122,72 @@ impl BotAutomationFormDialog {
             BotAutomationTargetMode::NewChat
         };
 
-        let runtime = self.store.read(cx).runtime().clone();
         let editing_id = form.editing_automation_id.clone();
+
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            self.busy = true;
+            dismiss_active_select(cx);
+            cx.notify();
+
+            let is_edit = editing_id.is_some();
+            let enabled = (!is_edit).then_some(true);
+            let clear_precheck = is_edit && precheck.is_none();
+            let clear_pipeline = is_edit && pipeline.is_none();
+
+            let params = RemoteBotAutomationUpsertParams {
+                automation_id: editing_id,
+                bot_id,
+                name,
+                prompt,
+                schedule,
+                timezone: None,
+                target_mode: Some(target_mode),
+                precheck,
+                pipeline,
+                clear_precheck,
+                clear_pipeline,
+                enabled,
+                missed_run_grace_ms: None,
+            };
+
+            let fut = call_tokio(cx, "remote upsert bot automation failed", async move {
+                manager
+                    .upsert_bot_automation(host_id, params)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            let toast = if is_edit {
+                tr!(cx, "bot.automation_updated_toast")
+            } else {
+                tr!(cx, "bot.automation_created_toast")
+            };
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                Some(toast),
+                |this, res, cx| {
+                    this.busy = false;
+
+                    if bump_remote_bot_detail_if_ok(&this.store, res, cx) {
+                        AsyncWeakEntity::new(this.overlays.downgrade())
+                            .defer_update(cx, |overlays, cx| overlays.dismiss_dialogs(cx));
+                    }
+
+                    cx.notify();
+                },
+                cx,
+            );
+
+            return;
+        }
+
+        let runtime = self.store.read(cx).runtime().clone();
 
         self.busy = true;
         dismiss_active_select(cx);
@@ -1348,8 +1542,9 @@ impl BotAutomationFormDialog {
                 .clone()
                 .or_else(|| providers.first().map(|(id, _)| id.clone()));
 
-            let resolved = draft.model_options_cache.get_or_resolve(
+            let resolved = draft.model_options_cache.get_or_resolve_for_target(
                 self.store.read(cx),
+                self.host_id.as_ref(),
                 effective_provider_id.as_ref(),
                 draft.model_override.as_deref(),
                 draft.thought_level_override.as_deref(),
@@ -1376,8 +1571,9 @@ impl BotAutomationFormDialog {
                     this_model.update(cx, |this, cx| {
                         let next_thought = this.form.as_ref().and_then(|form| {
                             form.targets.get(idx).and_then(|t| {
-                                reconcile_thought_override_for_model(
+                                reconcile_thought_override_for_target(
                                     this.store.read(cx),
+                                    this.host_id.as_ref(),
                                     pid.as_ref(),
                                     next_model.as_deref(),
                                     t.thought_level_override.as_deref(),

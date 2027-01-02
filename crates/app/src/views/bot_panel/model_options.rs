@@ -10,9 +10,11 @@ use gpui::{
     AnyElement, App, CursorStyle, Entity, FontWeight, InteractiveElement, IntoElement,
     ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, px,
 };
-use nmd_base::id::ProviderId;
+use nmd_base::id::{DeviceId, ProviderId};
+use nmd_chat::provider_ops::build_prestart_config_options_with_ops;
 use nmd_i18n::tr;
 use nmd_protocol::chat::ChatConfigOption;
+use nmd_storage::provider::{HarnessOptions, ProviderConfig};
 use nmd_ui::{
     ActiveTheme, Icon, IconName, OVERLAY_PRIORITY_DIALOG_SELECT, Select, SelectAlign, SelectOption,
     Spinner, StyledExt, h_between_gap, h_stack, tooltip_text,
@@ -34,6 +36,7 @@ pub(crate) struct ResolvedBotModelOptions {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ModelOptionsCacheKey {
+    host_id: Option<DeviceId>,
     providers_revision: u64,
     refreshing: bool,
     provider_id: Option<ProviderId>,
@@ -50,19 +53,27 @@ pub(crate) struct BotModelOptionsCache {
 }
 
 impl BotModelOptionsCache {
-    pub(crate) fn get_or_resolve(
+    pub(crate) fn get_or_resolve_for_target(
         &mut self,
         store: &AppState,
+        host_id: Option<&DeviceId>,
         provider_id: Option<&ProviderId>,
         selected_model: Option<&str>,
         selected_thought: Option<&str>,
         cx: &App,
     ) -> &ResolvedBotModelOptions {
-        let providers_revision = store.providers_revision();
-        let refreshing = provider_id.is_some_and(|id| store.is_provider_models_refreshing(id, cx));
+        let (providers_revision, refreshing) = if host_id.is_some() {
+            (store.remote_peers_store().read(cx).revision(), false)
+        } else {
+            (
+                store.providers_revision(),
+                provider_id.is_some_and(|id| store.is_provider_models_refreshing(id, cx)),
+            )
+        };
 
         let hit = self.key.as_ref().is_some_and(|k| {
-            k.providers_revision == providers_revision
+            k.host_id.as_ref() == host_id
+                && k.providers_revision == providers_revision
                 && k.refreshing == refreshing
                 && k.provider_id.as_ref() == provider_id
                 && k.selected_model.as_deref() == selected_model
@@ -71,6 +82,7 @@ impl BotModelOptionsCache {
 
         if !hit {
             self.key = Some(ModelOptionsCacheKey {
+                host_id: host_id.cloned(),
                 providers_revision,
                 refreshing,
                 provider_id: provider_id.cloned(),
@@ -78,8 +90,9 @@ impl BotModelOptionsCache {
                 selected_thought: selected_thought.map(str::to_string),
             });
 
-            self.value = Some(resolve_bot_model_options(
+            self.value = Some(resolve_bot_model_options_for_target(
                 store,
+                host_id,
                 provider_id,
                 selected_model,
                 selected_thought,
@@ -104,6 +117,128 @@ fn selected_choice_label(option: &ChatConfigOption) -> Option<String> {
         .find(|choice| choice.value == current)
         .map(|choice| choice.name.clone())
         .or_else(|| Some(current.to_string()))
+}
+
+pub(crate) fn resolve_bot_model_options_for_target(
+    store: &AppState,
+    host_id: Option<&DeviceId>,
+    provider_id: Option<&ProviderId>,
+    selected_model: Option<&str>,
+    selected_thought: Option<&str>,
+    cx: &App,
+) -> ResolvedBotModelOptions {
+    let Some(host_id) = host_id else {
+        return resolve_bot_model_options(store, provider_id, selected_model, selected_thought, cx);
+    };
+
+    let empty = ResolvedBotModelOptions {
+        model_option: None,
+        default_model_label: None,
+        thought_option: None,
+        default_thought_label: None,
+        models_refreshing: false,
+    };
+
+    let Some(pid) = provider_id else {
+        return empty;
+    };
+
+    let remote_provider = store
+        .remote_peers_store()
+        .read(cx)
+        .peer(host_id)
+        .and_then(|peer| peer.providers.iter().find(|p| &p.id == pid))
+        .cloned();
+
+    let Some(remote_provider) = remote_provider else {
+        return empty;
+    };
+
+    let Some(harness) = store
+        .runtime()
+        .harnesses()
+        .get(remote_provider.provider_type)
+    else {
+        return empty;
+    };
+
+    let synthetic = ProviderConfig {
+        id: remote_provider.id.clone(),
+        name: remote_provider.name.clone(),
+        icon: remote_provider.icon.clone().unwrap_or_default(),
+        accent_color: remote_provider.accent_color.clone(),
+        enabled: remote_provider.enabled,
+        is_builtin: false,
+        options: HarnessOptions::default_for(remote_provider.provider_type),
+        env: Vec::new(),
+        models: None,
+        prompt_cache_ttl: None,
+        sort_order: 0,
+    };
+
+    let config_ops = harness.config_ops();
+
+    let default_options = build_prestart_config_options_with_ops(
+        &synthetic,
+        &remote_provider.models,
+        None,
+        None,
+        None,
+        None,
+        config_ops,
+    );
+
+    let default_model_label = default_options
+        .iter()
+        .find(|opt| opt.is_model())
+        .and_then(selected_choice_label);
+
+    let effective_options = if selected_model.is_none() && selected_thought.is_none() {
+        default_options
+    } else {
+        build_prestart_config_options_with_ops(
+            &synthetic,
+            &remote_provider.models,
+            None,
+            None,
+            selected_model,
+            selected_thought,
+            config_ops,
+        )
+    };
+
+    let model_option = effective_options.iter().find(|opt| opt.is_model()).cloned();
+    let thought_option = effective_options
+        .iter()
+        .find(|opt| opt.is_thought_level() && !opt.options.is_empty())
+        .cloned();
+
+    let default_thought_label = if selected_thought.is_some() {
+        let model_default_opts = build_prestart_config_options_with_ops(
+            &synthetic,
+            &remote_provider.models,
+            None,
+            None,
+            selected_model,
+            None,
+            config_ops,
+        );
+
+        model_default_opts
+            .iter()
+            .find(|opt| opt.is_thought_level() && !opt.options.is_empty())
+            .and_then(selected_choice_label)
+    } else {
+        thought_option.as_ref().and_then(selected_choice_label)
+    };
+
+    ResolvedBotModelOptions {
+        model_option,
+        default_model_label,
+        thought_option,
+        default_thought_label,
+        models_refreshing: false,
+    }
 }
 
 /// Computes curated model and reasoning-effort options for `(provider_id, selected_model, selected_thought)`
@@ -242,8 +377,9 @@ pub(crate) fn defer_ensure_bot_provider_models_loaded(
 
 /// Reconciles an existing `thought_level_override` after changing the selected model, clearing it
 /// if the new model does not support reasoning effort or does not include that choice.
-pub(crate) fn reconcile_thought_override_for_model(
+pub(crate) fn reconcile_thought_override_for_target(
     store: &AppState,
+    host_id: Option<&DeviceId>,
     provider_id: Option<&ProviderId>,
     model_override: Option<&str>,
     current_thought: Option<&str>,
@@ -255,7 +391,14 @@ pub(crate) fn reconcile_thought_override_for_model(
         return None;
     }
 
-    let resolved = resolve_bot_model_options(store, provider_id, model_override, Some(current), cx);
+    let resolved = resolve_bot_model_options_for_target(
+        store,
+        host_id,
+        provider_id,
+        model_override,
+        Some(current),
+        cx,
+    );
 
     resolved
         .thought_option

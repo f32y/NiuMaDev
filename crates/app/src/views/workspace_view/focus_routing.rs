@@ -202,6 +202,16 @@ impl WorkspaceView {
 
     /// Toggles the per-chat auxiliary right sidebar and synchronizes keyboard focus.
     pub fn toggle_right_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_remote_mode() {
+            if self.active_remote_bot.is_some() {
+                self.remote_peers.update(cx, |rp, cx| {
+                    rp.toggle_remote_bot_panel_open(cx);
+                });
+            }
+
+            return;
+        }
+
         if !self.has_active_chat_surface() {
             return;
         }

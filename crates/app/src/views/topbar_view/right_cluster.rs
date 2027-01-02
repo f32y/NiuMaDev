@@ -13,7 +13,8 @@ use nmd_ui::{
 };
 
 use crate::app_state::{
-    ActiveSurface, AppState, PlatformFontDefaults, TopbarSlice, display_chat_title,
+    ActiveSurface, AppState, HostTarget, PlatformFontDefaults, RemotePeersStore, TopbarSlice,
+    display_chat_title,
 };
 use crate::shortcuts::{ACTION_NAV_TOGGLE_RIGHT_SIDEBAR, tooltip_for_action};
 use crate::views::app_actions::{AppActions, copy_chat_markdown, export_chat_markdown};
@@ -30,10 +31,16 @@ struct RightClusterSlice {
     active_chat_hibernated: bool,
     has_active_terminal: bool,
     active_chat_right_panel_open: bool,
+    is_remote_target: bool,
+    remote_has_bot: bool,
+    remote_bot_panel_open: bool,
 }
 
 impl RightClusterSlice {
-    fn from_topbar_slice(slice: &TopbarSlice) -> Self {
+    fn from_slices(slice: &TopbarSlice, rp: &RemotePeersStore) -> Self {
+        let is_remote_target = matches!(rp.active_target(), HostTarget::Remote(_));
+        let remote_has_bot = is_remote_target && rp.selected_remote_bot().is_some();
+
         Self {
             active_surface: slice.active_surface,
             chat_id: slice.chat_id.clone(),
@@ -41,6 +48,9 @@ impl RightClusterSlice {
             active_chat_hibernated: slice.active_chat_hibernated,
             has_active_terminal: slice.active_terminal.is_some(),
             active_chat_right_panel_open: slice.active_chat_right_panel_open,
+            is_remote_target,
+            remote_has_bot,
+            remote_bot_panel_open: remote_has_bot && rp.remote_bot_panel_open(),
         }
     }
 }
@@ -49,12 +59,14 @@ impl RightClusterSlice {
 /// right-sidebar toggle, overflow menu, and Windows native-styled caption controls.
 pub(crate) struct TopbarRightCluster {
     store: Entity<AppState>,
+    remote_peers: Entity<RemotePeersStore>,
     overlays: Entity<ShellOverlayState>,
     topbar: AsyncWeakEntity<TopbarView>,
     workspace: WeakEntity<WorkspaceView>,
     last_slice: RightClusterSlice,
     last_data_revision: u64,
     last_right_panel_revision: u64,
+    last_remote_peers_revision: u64,
     is_maximized: bool,
     is_fullscreen: bool,
     pub(super) is_window_active: bool,
@@ -71,14 +83,18 @@ impl TopbarRightCluster {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (last_slice, last_data_revision, last_right_panel_revision) = {
+        let remote_peers = store.read(cx).remote_peers_store().clone();
+
+        let (last_slice, last_data_revision, last_right_panel_revision, last_remote_peers_revision) = {
             let s = store.read(cx);
+            let rp = remote_peers.read(cx);
             let slice = s.topbar_slice();
 
             (
-                RightClusterSlice::from_topbar_slice(&slice),
+                RightClusterSlice::from_slices(&slice, rp),
                 s.data_revision(),
                 s.right_panel_revision(),
+                rp.revision(),
             )
         };
 
@@ -108,7 +124,8 @@ impl TopbarRightCluster {
 
             this.last_data_revision = data_rev;
             this.last_right_panel_revision = right_panel_rev;
-            let next = RightClusterSlice::from_topbar_slice(&s.topbar_slice());
+            let rp = this.remote_peers.read(cx);
+            let next = RightClusterSlice::from_slices(&s.topbar_slice(), rp);
 
             if this.last_slice != next {
                 this.last_slice = next;
@@ -116,8 +133,32 @@ impl TopbarRightCluster {
             }
         });
 
+        let remote_peers_sub = cx.observe(&remote_peers, |this, rp, cx| {
+            let rp_ref = rp.read(cx);
+            let rev = rp_ref.revision();
+
+            if rev == this.last_remote_peers_revision {
+                return;
+            }
+
+            this.last_remote_peers_revision = rev;
+            let is_remote_target = matches!(rp_ref.active_target(), HostTarget::Remote(_));
+            let remote_has_bot = is_remote_target && rp_ref.selected_remote_bot().is_some();
+            let remote_bot_panel_open = remote_has_bot && rp_ref.remote_bot_panel_open();
+
+            if this.last_slice.is_remote_target != is_remote_target
+                || this.last_slice.remote_has_bot != remote_has_bot
+                || this.last_slice.remote_bot_panel_open != remote_bot_panel_open
+            {
+                this.last_slice.is_remote_target = is_remote_target;
+                this.last_slice.remote_has_bot = remote_has_bot;
+                this.last_slice.remote_bot_panel_open = remote_bot_panel_open;
+                cx.notify();
+            }
+        });
+
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
-        let mut subscriptions = vec![store_sub, theme_sub, locale_sub];
+        let mut subscriptions = vec![store_sub, remote_peers_sub, theme_sub, locale_sub];
 
         let has_windows_controls = capabilities().has_windows_caption_controls;
         let is_maximized = has_windows_controls && window.is_maximized();
@@ -174,12 +215,14 @@ impl TopbarRightCluster {
 
         Self {
             store,
+            remote_peers,
             overlays,
             topbar,
             workspace,
             last_slice,
             last_data_revision,
             last_right_panel_revision,
+            last_remote_peers_revision,
             is_maximized,
             is_fullscreen,
             is_window_active,
@@ -315,7 +358,32 @@ impl Render for TopbarRightCluster {
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-        if slice.active_surface == ActiveSurface::Workspace
+        if slice.active_surface == ActiveSurface::Workspace && slice.is_remote_target {
+            if slice.remote_has_bot {
+                let remote_peers = self.remote_peers.clone();
+                let right_open = slice.remote_bot_panel_open;
+                let right_tip = tr!(cx, "side_chat.toggle_panel");
+
+                controls = controls.child(
+                    IconButton::new("topbar-toggle-right-sidebar", IconName::PanelRight)
+                        .debug_selector(|| "topbar-toggle-right-sidebar".to_string())
+                        .size(UiSize::Sm)
+                        .ghost()
+                        .accent_selected(right_open)
+                        .icon_size(px(15.0))
+                        .stop_propagation()
+                        .tooltip(tooltip_for_action(
+                            right_tip,
+                            ACTION_NAV_TOGGLE_RIGHT_SIDEBAR,
+                        ))
+                        .on_click(move |_ev, _window, cx| {
+                            remote_peers.update(cx, |rp, cx| {
+                                rp.toggle_remote_bot_panel_open(cx);
+                            });
+                        }),
+                );
+            }
+        } else if slice.active_surface == ActiveSurface::Workspace
             && !slice.has_active_terminal
             && !slice.active_chat_hibernated
             && let Some(right_chat_id) = slice.chat_id

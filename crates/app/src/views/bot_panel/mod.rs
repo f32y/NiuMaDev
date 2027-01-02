@@ -18,9 +18,16 @@ use gpui::{
     InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled,
     Subscription, WeakEntity, Window, div, px,
 };
-use nmd_base::id::{BotId, ChatId, ProviderId};
+use gpui_tokio::Tokio;
+use nmd_base::id::{BotId, ChatId, DeviceId, ProviderId};
 use nmd_i18n::tr;
-use nmd_protocol::bot::BotSummary;
+use nmd_protocol::bot::{
+    BotAutomationRecord, BotAutomationRunRecord, BotItemRecord, BotRecord, BotSummary,
+};
+use nmd_remote_core::protocol::{
+    RemoteBotAutomationRunSummary, RemoteBotAutomationSummary, RemoteBotItemSummary,
+    RemoteBotSummary, RemoteCommand,
+};
 use nmd_ui::{
     ActiveTheme, Badge, Button, EmptyState, FormField, Icon, IconButton, IconName, PaneHeaderBar,
     ScrollArea, SegmentOption, SegmentedControl, StyledExt, TextInputView, ToastTone, UiSize,
@@ -30,11 +37,11 @@ use nmd_ui::{
 use self::automations_tab::BotAutomationsTab;
 use self::items_tab::BotItemsTab;
 use self::memory_tab::BotMemoryTab;
-use crate::app_state::AppState;
+use crate::app_state::{ActiveSurface, AppState, RemotePeersStore};
 use crate::views::ShellOverlayState;
 use crate::views::app_actions::{AppActions, open_bot_home_dir};
 use crate::views::shell_overlays::OverlayToastExt;
-use crate::views::view_helpers::observe_active_theme_locale;
+use crate::views::view_helpers::{observe_active_theme_locale, spawn_remote_command_with_toast};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BotPanelSubTab {
@@ -77,6 +84,20 @@ pub(super) fn push_bot_mutation_toast(
         Some(detail) => {
             overlays.toast_err_async(error_title, Some(SharedString::from(detail)), cx);
         }
+    }
+}
+
+pub(super) fn bump_remote_bot_detail_if_ok<T, E>(
+    store: &Entity<AppState>,
+    res: Result<T, E>,
+    cx: &mut App,
+) -> bool {
+    if res.is_ok() {
+        let rp = store.read(cx).remote_peers_store().clone();
+        rp.update(cx, |rp, cx| rp.bump_remote_bot_detail_revision(cx));
+        true
+    } else {
+        false
     }
 }
 
@@ -170,13 +191,62 @@ pub(crate) fn selectable_bot_providers(store: &AppState) -> Vec<(ProviderId, Str
     list
 }
 
+/// Returns enabled providers for either the local host or a paired remote peer, falling back to
+/// all configured providers when none are marked enabled.
+pub(crate) fn selectable_bot_providers_for_target(
+    store: &AppState,
+    host_id: Option<&DeviceId>,
+    cx: &App,
+) -> Vec<(ProviderId, String)> {
+    let Some(host_id) = host_id else {
+        return selectable_bot_providers(store);
+    };
+
+    let rp = store.remote_peers_store().read(cx);
+
+    let Some(peer) = rp.peer(host_id) else {
+        return Vec::new();
+    };
+
+    let mut list: Vec<(ProviderId, String)> = peer
+        .providers
+        .iter()
+        .filter(|p| p.enabled)
+        .map(|p| (p.id.clone(), p.name.clone()))
+        .collect();
+
+    if list.is_empty() {
+        list = peer
+            .providers
+            .iter()
+            .map(|p| (p.id.clone(), p.name.clone()))
+            .collect();
+    }
+
+    list
+}
+
 pub(super) fn open_bot_chat_keeping_panel(
     store: &Entity<AppState>,
     overlays: &Entity<ShellOverlayState>,
+    host_id: Option<DeviceId>,
     chat_id: ChatId,
+    chat_name: String,
     bot_id: BotId,
     cx: &mut App,
 ) {
+    if let Some(host_id) = host_id {
+        let remote_peers = store.read(cx).remote_peers_store().clone();
+        remote_peers.update(cx, |rp, cx| {
+            rp.select_remote_bot_chat(host_id, bot_id, chat_id, Some(chat_name), true, cx);
+        });
+        store.update(cx, |store, cx| {
+            store.set_surface(ActiveSurface::Workspace, cx);
+        });
+
+        return;
+    }
+
     if store.read(cx).has_open_chat(&chat_id) {
         store.update(cx, |store, cx| {
             store.select_chat(&chat_id, cx);
@@ -204,12 +274,32 @@ pub(super) fn open_bot_chat_keeping_panel(
 }
 
 pub(super) fn resolve_bot_chat_display_name(
+    host_id: Option<&DeviceId>,
     chat_id: &ChatId,
     bot_id: &BotId,
     fallback_name: Option<&str>,
     store: &AppState,
     cx: &App,
 ) -> String {
+    if let Some(host_id) = host_id {
+        let is_home = store
+            .remote_peers_store()
+            .read(cx)
+            .remote_bot(host_id, bot_id)
+            .and_then(|summary| summary.home_chat_id.as_ref())
+            == Some(chat_id);
+
+        if is_home {
+            return tr!(cx, "bot.home_chat_label").to_string();
+        }
+
+        if let Some(fallback) = fallback_name.map(str::trim).filter(|s| !s.is_empty()) {
+            return fallback.to_string();
+        }
+
+        return tr!(cx, "bot.home_chat_label").to_string();
+    }
+
     let is_home = store
         .bot_summary(bot_id)
         .and_then(|summary| summary.bot.home_chat_id.as_ref())
@@ -236,9 +326,11 @@ pub(super) fn resolve_bot_chat_display_name(
     tr!(cx, "bot.home_chat_label").to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn bot_open_chat_button(
     id: SharedString,
     chat_name: impl Into<String>,
+    host_id: Option<DeviceId>,
     chat_id: ChatId,
     bot_id: BotId,
     store: Entity<AppState>,
@@ -246,14 +338,22 @@ pub(super) fn bot_open_chat_button(
     cx: &App,
 ) -> Button {
     let name = chat_name.into();
-    let label = tr!(cx, "bot.open_named_chat", name = name);
+    let label = tr!(cx, "bot.open_named_chat", name = name.clone());
 
     Button::new(id, label)
         .size(UiSize::Xs)
         .ghost()
         .icon(IconName::ExternalLink)
         .on_click(move |_ev, _window, cx| {
-            open_bot_chat_keeping_panel(&store, &overlays, chat_id.clone(), bot_id.clone(), cx);
+            open_bot_chat_keeping_panel(
+                &store,
+                &overlays,
+                host_id.clone(),
+                chat_id.clone(),
+                name.clone(),
+                bot_id.clone(),
+                cx,
+            );
         })
 }
 
@@ -330,16 +430,30 @@ pub(super) fn observe_active_bot_store<V: 'static, S: 'static>(
 }
 
 pub(crate) struct BotPanelView {
+    host_id: Option<DeviceId>,
     bot_id: BotId,
     store: Entity<AppState>,
+    remote_peers: Entity<RemotePeersStore>,
     overlays: Entity<ShellOverlayState>,
     window_handle: AnyWindowHandle,
     active: bool,
     active_tab: BotPanelSubTab,
     summary: Option<BotSummary>,
+    remote_host_name: Option<String>,
+    remote_peer_online: bool,
+    remote_summary_snapshot: Option<RemoteBotSummary>,
+    remote_items: Vec<BotItemRecord>,
+    remote_automations: Vec<BotAutomationRecord>,
+    remote_runs: Vec<BotAutomationRunRecord>,
+    remote_detail_loaded: bool,
+    remote_detail_loading: bool,
+    remote_detail_dirty: bool,
     viewing_non_home_chat: bool,
     last_bots_revision: u64,
     last_data_revision: u64,
+    last_remote_peers_revision: u64,
+    last_remote_detail_revision: u64,
+    last_remote_detail_epoch: u64,
     items_tab: Option<Entity<BotItemsTab>>,
     automations_tab: Option<Entity<BotAutomationsTab>>,
     memory_tab: Option<Entity<BotMemoryTab>>,
@@ -355,42 +469,129 @@ impl BotPanelView {
         window_handle: AnyWindowHandle,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (summary, viewing_non_home_chat, last_bots_revision, last_data_revision) = {
-            let s = store.read(cx);
-            let summary = s.bot_summary(&bot_id).cloned();
-            let viewing_non_home = is_viewing_non_home_bot_chat(s, summary.as_ref());
+        Self::new_with_target(None, bot_id, store, overlays, window_handle, cx)
+    }
 
-            (
-                summary,
-                viewing_non_home,
-                s.bots_revision(),
-                s.data_revision(),
-            )
+    pub(crate) fn new_remote(
+        host_id: DeviceId,
+        bot_id: BotId,
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        window_handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_target(Some(host_id), bot_id, store, overlays, window_handle, cx)
+    }
+
+    fn new_with_target(
+        host_id: Option<DeviceId>,
+        bot_id: BotId,
+        store: Entity<AppState>,
+        overlays: Entity<ShellOverlayState>,
+        window_handle: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let remote_peers = store.read(cx).remote_peers_store().clone();
+
+        let (
+            summary,
+            remote_host_name,
+            remote_peer_online,
+            remote_summary_snapshot,
+            viewing_non_home_chat,
+            last_bots_revision,
+            last_data_revision,
+            last_remote_peers_revision,
+            last_remote_detail_revision,
+            last_remote_detail_epoch,
+        ) = {
+            let s = store.read(cx);
+            let rp = remote_peers.read(cx);
+
+            if let Some(ref hid) = host_id {
+                let peer = rp.peer(hid);
+                let remote_summary = peer
+                    .and_then(|p| p.bots.iter().find(|b| b.bot_id == bot_id))
+                    .cloned();
+                let summary = remote_summary.as_ref().map(remote_summary_to_bot_summary);
+                let viewing_non_home =
+                    is_viewing_non_home_remote_bot_chat(rp, hid, summary.as_ref());
+
+                (
+                    summary,
+                    peer.map(|p| p.host_name.clone()),
+                    peer.is_some_and(|p| p.connection_state.is_online()),
+                    remote_summary,
+                    viewing_non_home,
+                    s.bots_revision(),
+                    s.data_revision(),
+                    rp.revision(),
+                    rp.remote_bot_detail_revision(),
+                    rp.snapshot().bot_detail_epoch(hid, &bot_id),
+                )
+            } else {
+                let summary = s.bot_summary(&bot_id).cloned();
+                let viewing_non_home = is_viewing_non_home_bot_chat(s, summary.as_ref());
+
+                (
+                    summary,
+                    None,
+                    false,
+                    None,
+                    viewing_non_home,
+                    s.bots_revision(),
+                    s.data_revision(),
+                    rp.revision(),
+                    rp.remote_bot_detail_revision(),
+                    0,
+                )
+            }
         };
 
-        let store_sub = cx.observe(&store, |this, _store, cx| {
-            if !this.active {
-                return;
-            }
-            if this.sync_summary_from_store(cx) {
-                cx.notify();
-            }
-        });
-
         let [theme_sub, locale_sub] = observe_active_theme_locale(cx, |this: &Self| this.active);
-        let subscriptions = vec![store_sub, theme_sub, locale_sub];
+
+        let data_sub = if host_id.is_some() {
+            cx.observe(&remote_peers, |this, _rp, cx| {
+                this.sync_remote_from_store(cx);
+            })
+        } else {
+            cx.observe(&store, |this, _store, cx| {
+                if !this.active {
+                    return;
+                }
+                if this.sync_summary_from_store(cx) {
+                    cx.notify();
+                }
+            })
+        };
+
+        let subscriptions = vec![data_sub, theme_sub, locale_sub];
 
         let mut panel = Self {
+            host_id: host_id.clone(),
             bot_id,
             store,
+            remote_peers,
             overlays,
             window_handle,
             active: true,
             active_tab: BotPanelSubTab::Items,
             summary,
+            remote_host_name,
+            remote_peer_online,
+            remote_summary_snapshot,
+            remote_items: Vec::new(),
+            remote_automations: Vec::new(),
+            remote_runs: Vec::new(),
+            remote_detail_loaded: false,
+            remote_detail_loading: false,
+            remote_detail_dirty: false,
             viewing_non_home_chat,
             last_bots_revision,
             last_data_revision,
+            last_remote_peers_revision,
+            last_remote_detail_revision,
+            last_remote_detail_epoch,
             items_tab: None,
             automations_tab: None,
             memory_tab: None,
@@ -400,6 +601,10 @@ impl BotPanelView {
 
         if panel.summary.is_some() {
             panel.ensure_active_tab(cx);
+        }
+
+        if host_id.is_some() && panel.remote_peer_online {
+            panel.fetch_remote_detail(cx);
         }
 
         panel
@@ -414,10 +619,22 @@ impl BotPanelView {
         self.sync_child_active_states(cx);
 
         if active {
-            self.sync_summary_from_store(cx);
+            if self.host_id.is_some() {
+                self.sync_remote_from_store(cx);
+
+                if self.remote_peer_online
+                    && (!self.remote_detail_loaded || self.remote_detail_dirty)
+                {
+                    self.fetch_remote_detail(cx);
+                }
+            } else {
+                self.sync_summary_from_store(cx);
+            }
+
             if self.summary.is_some() {
                 self.ensure_active_tab(cx);
             }
+
             cx.notify();
         }
     }
@@ -473,11 +690,18 @@ impl BotPanelView {
             return tab.clone();
         }
 
+        let host_id = self.host_id.clone();
         let bot_id = self.bot_id.clone();
         let store = self.store.clone();
         let overlays = self.overlays.clone();
         let active = self.active && self.active_tab == BotPanelSubTab::Items;
-        let tab = cx.new(|cx| BotItemsTab::new(bot_id, store, overlays, active, cx));
+        let initial_remote = self.remote_items.clone();
+        let tab = cx.new(|cx| BotItemsTab::new(host_id, bot_id, store, overlays, active, cx));
+
+        if self.host_id.is_some() && !initial_remote.is_empty() {
+            tab.update(cx, |t, cx| t.set_remote_items(initial_remote, cx));
+        }
+
         self.items_tab = Some(tab.clone());
 
         tab
@@ -488,11 +712,21 @@ impl BotPanelView {
             return tab.clone();
         }
 
+        let host_id = self.host_id.clone();
         let bot_id = self.bot_id.clone();
         let store = self.store.clone();
         let overlays = self.overlays.clone();
         let active = self.active && self.active_tab == BotPanelSubTab::Automations;
-        let tab = cx.new(|cx| BotAutomationsTab::new(bot_id, store, overlays, active, cx));
+        let initial_autos = self.remote_automations.clone();
+        let initial_runs = self.remote_runs.clone();
+        let tab = cx.new(|cx| BotAutomationsTab::new(host_id, bot_id, store, overlays, active, cx));
+
+        if self.host_id.is_some() && (!initial_autos.is_empty() || !initial_runs.is_empty()) {
+            tab.update(cx, |t, cx| {
+                t.set_remote_data(initial_autos, initial_runs, cx);
+            });
+        }
+
         self.automations_tab = Some(tab.clone());
 
         tab
@@ -503,16 +737,169 @@ impl BotPanelView {
             return tab.clone();
         }
 
+        let host_id = self.host_id.clone();
         let bot_id = self.bot_id.clone();
         let store = self.store.clone();
         let overlays = self.overlays.clone();
         let window_handle = self.window_handle;
         let active = self.active && self.active_tab == BotPanelSubTab::Memory;
-        let tab =
-            cx.new(|cx| BotMemoryTab::new(bot_id, store, overlays, window_handle, active, cx));
+        let tab = cx.new(|cx| {
+            BotMemoryTab::new(host_id, bot_id, store, overlays, window_handle, active, cx)
+        });
         self.memory_tab = Some(tab.clone());
 
         tab
+    }
+
+    fn sync_remote_from_store(&mut self, cx: &mut Context<Self>) {
+        let Some(host_id) = self.host_id.clone() else {
+            return;
+        };
+
+        let (rev, detail_rev, detail_epoch, host_name, online, next_remote_summary, next_non_home) = {
+            let rp = self.remote_peers.read(cx);
+            let rev = rp.revision();
+
+            if rev == self.last_remote_peers_revision {
+                return;
+            }
+
+            let peer = rp.peer(&host_id);
+            let remote_summary = peer
+                .and_then(|p| p.bots.iter().find(|b| b.bot_id == self.bot_id))
+                .cloned();
+            let converted = remote_summary.as_ref().map(remote_summary_to_bot_summary);
+            let non_home = is_viewing_non_home_remote_bot_chat(rp, &host_id, converted.as_ref());
+
+            (
+                rev,
+                rp.remote_bot_detail_revision(),
+                rp.snapshot().bot_detail_epoch(&host_id, &self.bot_id),
+                peer.map(|p| p.host_name.clone()),
+                peer.is_some_and(|p| p.connection_state.is_online()),
+                remote_summary,
+                non_home,
+            )
+        };
+
+        self.last_remote_peers_revision = rev;
+
+        let summary_changed = self.remote_summary_snapshot != next_remote_summary;
+        let detail_rev_changed = self.last_remote_detail_revision != detail_rev
+            || self.last_remote_detail_epoch != detail_epoch;
+        let came_online = !self.remote_peer_online && online;
+        let mut ui_changed = false;
+
+        if self.remote_host_name != host_name {
+            self.remote_host_name = host_name;
+            ui_changed = true;
+        }
+
+        self.remote_peer_online = online;
+        self.last_remote_detail_revision = detail_rev;
+        self.last_remote_detail_epoch = detail_epoch;
+
+        if summary_changed {
+            self.remote_summary_snapshot = next_remote_summary.clone();
+            self.summary = next_remote_summary
+                .as_ref()
+                .map(remote_summary_to_bot_summary);
+
+            if self.summary.is_some() {
+                self.ensure_active_tab(cx);
+            }
+
+            ui_changed = true;
+        }
+
+        if self.viewing_non_home_chat != next_non_home {
+            self.viewing_non_home_chat = next_non_home;
+            ui_changed = true;
+        }
+
+        if summary_changed || detail_rev_changed || came_online {
+            if self.active && online {
+                self.fetch_remote_detail(cx);
+            } else {
+                self.remote_detail_dirty = true;
+            }
+        }
+
+        if ui_changed && self.active {
+            cx.notify();
+        }
+    }
+
+    fn fetch_remote_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(host_id) = self.host_id.clone() else {
+            return;
+        };
+
+        if self.remote_detail_loading {
+            self.remote_detail_dirty = true;
+            return;
+        }
+
+        let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+            return;
+        };
+
+        self.remote_detail_loading = true;
+        self.remote_detail_dirty = false;
+        let bot_id = self.bot_id.clone();
+
+        let task = Tokio::spawn(
+            cx,
+            async move { manager.get_bot_detail(host_id, bot_id).await },
+        );
+
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.remote_detail_loading = false;
+
+                if let Ok(Ok(payload)) = res {
+                    let items: Vec<BotItemRecord> =
+                        payload.items.iter().map(remote_item_to_record).collect();
+
+                    let automations: Vec<BotAutomationRecord> = payload
+                        .automations
+                        .iter()
+                        .map(remote_automation_to_record)
+                        .collect();
+
+                    let runs: Vec<BotAutomationRunRecord> = payload
+                        .recent_runs
+                        .iter()
+                        .map(remote_run_to_record)
+                        .collect();
+
+                    this.summary = Some(remote_summary_to_bot_summary(&payload.bot));
+                    this.remote_summary_snapshot = Some(payload.bot);
+                    this.remote_items = items.clone();
+                    this.remote_automations = automations.clone();
+                    this.remote_runs = runs.clone();
+                    this.remote_detail_loaded = true;
+
+                    if let Some(tab) = &this.items_tab {
+                        tab.update(cx, |t, cx| t.set_remote_items(items, cx));
+                    }
+
+                    if let Some(tab) = &this.automations_tab {
+                        tab.update(cx, |t, cx| t.set_remote_data(automations, runs, cx));
+                    }
+
+                    this.ensure_active_tab(cx);
+                    cx.notify();
+                }
+
+                if this.remote_detail_dirty && this.active && this.remote_peer_online {
+                    this.fetch_remote_detail(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn sync_summary_from_store(&mut self, cx: &mut Context<Self>) -> bool {
@@ -559,6 +946,21 @@ impl BotPanelView {
 
         let next_paused = !summary.bot.paused;
 
+        if let Some(host_id) = self.host_id.clone() {
+            spawn_remote_command_with_toast(
+                &self.store,
+                &self.overlays,
+                host_id,
+                RemoteCommand::BotSetPaused {
+                    bot_id: self.bot_id.clone(),
+                    paused: next_paused,
+                },
+                cx,
+            );
+
+            return;
+        }
+
         AppActions::new(&self.store, &self.overlays, cx)
             .toggle_bot_paused(self.bot_id.clone(), next_paused);
     }
@@ -566,6 +968,7 @@ impl BotPanelView {
     fn render_header(&self, summary: &BotSummary, cx: &mut Context<Self>) -> PaneHeaderBar {
         let theme = cx.theme();
         let bot = &summary.bot;
+        let host_id_edit = self.host_id.clone();
         let bot_id_edit = bot.id.clone();
         let bot_id_reveal = bot.id.clone();
         let overlays_edit = self.overlays.clone();
@@ -589,11 +992,27 @@ impl BotPanelView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .truncate(),
                         )
+                        .when(self.host_id.is_some(), |el| {
+                            let icon = if self.remote_peer_online {
+                                IconName::Cloud
+                            } else {
+                                IconName::CloudOff
+                            };
+
+                            el.child(Icon::new(icon).size(px(12.0)).color(theme.fg_muted))
+                        })
                         .child(status_badge),
                 )
-                .when_some(summary.specialty_preview.clone(), |el, preview| {
-                    el.child(text_el(11.0, theme.fg_muted, SharedString::from(preview)).truncate())
-                }),
+                .when_some(
+                    self.remote_host_name
+                        .clone()
+                        .or_else(|| summary.specialty_preview.clone()),
+                    |el, preview| {
+                        el.child(
+                            text_el(11.0, theme.fg_muted, SharedString::from(preview)).truncate(),
+                        )
+                    },
+                ),
         );
 
         let home_chat_btn = self
@@ -604,6 +1023,7 @@ impl BotPanelView {
                 bot_open_chat_button(
                     SharedString::new_static("bot-panel-open-home-chat"),
                     tr!(cx, "bot.home_chat_label").to_string(),
+                    self.host_id.clone(),
                     home_chat_id,
                     bot.id.clone(),
                     self.store.clone(),
@@ -642,19 +1062,25 @@ impl BotPanelView {
                     .tooltip(tooltip_text(tr!(cx, "bot.edit")))
                     .on_click(move |_ev, _window, cx| {
                         overlays_edit.update(cx, |overlays, cx| {
-                            overlays.open_edit_bot(bot_id_edit.clone(), cx);
+                            if let Some(host_id) = host_id_edit.clone() {
+                                overlays.open_edit_remote_bot(host_id, bot_id_edit.clone(), cx);
+                            } else {
+                                overlays.open_edit_bot(bot_id_edit.clone(), cx);
+                            }
                         });
                     }),
             )
-            .child(
-                IconButton::new("bot-panel-open-home", IconName::FolderOpen)
-                    .size(UiSize::Xs)
-                    .ghost()
-                    .tooltip(tooltip_text(tr!(cx, "bot.open_home_folder")))
-                    .on_click(move |_ev, _window, cx| {
-                        open_bot_home_dir(&store_reveal, &bot_id_reveal, cx);
-                    }),
-            );
+            .when(self.host_id.is_none(), |el| {
+                el.child(
+                    IconButton::new("bot-panel-open-home", IconName::FolderOpen)
+                        .size(UiSize::Xs)
+                        .ghost()
+                        .tooltip(tooltip_text(tr!(cx, "bot.open_home_folder")))
+                        .on_click(move |_ev, _window, cx| {
+                            open_bot_home_dir(&store_reveal, &bot_id_reveal, cx);
+                        }),
+                )
+            });
 
         PaneHeaderBar::new()
             .auto_height()
@@ -672,6 +1098,108 @@ fn is_viewing_non_home_bot_chat(store: &AppState, summary: Option<&BotSummary>) 
     store
         .active_chat_id()
         .is_some_and(|active_id| active_id != home_chat_id)
+}
+
+fn is_viewing_non_home_remote_bot_chat(
+    rp: &RemotePeersStore,
+    host_id: &DeviceId,
+    summary: Option<&BotSummary>,
+) -> bool {
+    let Some(home_chat_id) = summary.and_then(|s| s.bot.home_chat_id.as_ref()) else {
+        return false;
+    };
+
+    rp.selected_remote_chat()
+        .filter(|(h, _)| h == host_id)
+        .is_some_and(|(_, cid)| cid != home_chat_id)
+}
+
+fn remote_summary_to_bot_summary(remote: &RemoteBotSummary) -> BotSummary {
+    BotSummary {
+        bot: BotRecord {
+            id: remote.bot_id.clone(),
+            name: remote.name.clone(),
+            slug: remote.slug.clone(),
+            workspace_id: remote.workspace_id.clone(),
+            provider_id: remote.provider_id.clone(),
+            model_override: remote.model_override.clone(),
+            thought_level_override: remote.thought_level_override.clone(),
+            permission_mode: remote.permission_mode.clone(),
+            avatar_emoji: remote.avatar_emoji.clone(),
+            avatar_color: remote.avatar_color.clone(),
+            home_chat_id: remote.home_chat_id.clone(),
+            first_run: false,
+            paused: remote.paused,
+            sort_order: 0,
+            config: serde_json::Value::Object(Default::default()),
+            created_at_ms: remote.updated_at_ms,
+            updated_at_ms: remote.updated_at_ms,
+        },
+        specialty_preview: remote.specialty_preview.clone(),
+        needs_you_count: remote.needs_you_count,
+        active_run_count: remote.active_run_count,
+    }
+}
+
+pub(super) fn remote_item_to_record(remote: &RemoteBotItemSummary) -> BotItemRecord {
+    BotItemRecord {
+        id: remote.item_id.clone(),
+        bot_id: remote.bot_id.clone(),
+        number: remote.number,
+        origin_chat_id: remote.origin_chat_id.clone(),
+        title: remote.title.clone(),
+        description: remote.description.clone(),
+        done_means: remote.done_means.clone(),
+        status: remote.status,
+        wait_note: remote.wait_note.clone(),
+        question: remote.question.clone(),
+        links: remote.links.clone(),
+        version: remote.version,
+        last_activity_at_ms: remote.last_activity_at_ms,
+        created_at_ms: remote.created_at_ms,
+        updated_at_ms: remote.updated_at_ms,
+    }
+}
+
+fn remote_automation_to_record(remote: &RemoteBotAutomationSummary) -> BotAutomationRecord {
+    BotAutomationRecord {
+        id: remote.automation_id.clone(),
+        bot_id: remote.bot_id.clone(),
+        name: remote.name.clone(),
+        prompt: remote.prompt.clone(),
+        schedule: remote.schedule.clone(),
+        timezone: remote.timezone.clone(),
+        target_mode: remote.target_mode.clone(),
+        precheck: remote.precheck.clone(),
+        pipeline: remote.pipeline.clone(),
+        enabled: remote.enabled,
+        once: remote.once,
+        missed_run_grace_ms: remote.missed_run_grace_ms,
+        next_run_at_ms: remote.next_run_at_ms,
+        last_run_at_ms: remote.last_run_at_ms,
+        created_at_ms: remote.updated_at_ms,
+        updated_at_ms: remote.updated_at_ms,
+    }
+}
+
+fn remote_run_to_record(remote: &RemoteBotAutomationRunSummary) -> BotAutomationRunRecord {
+    BotAutomationRunRecord {
+        id: remote.run_id.clone(),
+        automation_id: remote.automation_id.clone(),
+        bot_id: remote.bot_id.clone(),
+        trigger_type: remote.trigger_type,
+        status: remote.status,
+        scheduled_for_ms: remote.scheduled_for_ms,
+        started_at_ms: remote.started_at_ms,
+        finished_at_ms: remote.finished_at_ms,
+        chat_id: remote.chat_id.clone(),
+        precheck: remote.precheck.clone(),
+        item_runs: remote.item_runs.clone(),
+        script_errors: remote.script_errors.clone(),
+        summary_text: remote.summary_text.clone(),
+        error_text: remote.error_text.clone(),
+        created_at_ms: remote.created_at_ms,
+    }
 }
 
 impl Render for BotPanelView {

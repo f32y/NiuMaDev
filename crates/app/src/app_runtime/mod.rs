@@ -5,6 +5,7 @@ pub use nmd_base::now_ms;
 
 pub use self::remote_peers::{
     DesktopRemoteClientManager, DesktopRemotePeerEntry, DesktopRemotePeersSnapshot,
+    RemoteBotAutomationUpsertParams, RemoteBotCreateParams, RemoteBotUpdateParams,
 };
 
 mod bots;

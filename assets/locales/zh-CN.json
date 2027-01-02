@@ -1891,6 +1891,8 @@
     "name_placeholder": "例如：研报助手",
     "emoji_label": "头像 Emoji（可选）",
     "emoji_placeholder": "🤖",
+    "host_label": "运行机器",
+    "host_local": "本机",
     "provider_label": "Provider",
     "model_label": "模型覆盖（可选）",
     "model_placeholder": "留空则使用 Provider 默认模型",

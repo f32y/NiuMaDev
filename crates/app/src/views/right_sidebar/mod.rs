@@ -15,7 +15,7 @@ use gpui::{
     Subscription, WeakEntity, Window, WindowControlArea, div, point, px,
 };
 use nmd_app_core::ToastMessage;
-use nmd_base::id::{BotId, ChatId, TranscriptItemId};
+use nmd_base::id::{BotId, ChatId, DeviceId, TranscriptItemId};
 use nmd_chat_ui::{ChatView, ChatViewEvent};
 use nmd_i18n::tr;
 use nmd_platform::capabilities::capabilities;
@@ -29,7 +29,9 @@ use nmd_ui::{
 };
 
 use self::side_chat_pane::{SideChatPane, SideChatPaneEvent, SideChatPaneInit};
-use crate::app_state::{AppState, AuxTab, AuxTabType, ChatRightPanelState, SideChatEntry};
+use crate::app_state::{
+    AppState, AuxTab, AuxTabType, ChatRightPanelState, RemotePeersStore, SideChatEntry,
+};
 use crate::views::app_actions::{AppActions, PromptPayload, emit_err_toast};
 use crate::views::bot_panel::BotPanelView;
 use crate::views::topbar_view::{topbar_left_inset_px, topbar_right_cluster_reserve_px};
@@ -73,11 +75,13 @@ struct HostedSideChat {
 
 pub(crate) struct RightSidebarPane {
     store: Entity<AppState>,
+    remote_peers: Entity<RemotePeersStore>,
     overlays: Entity<ShellOverlayState>,
     parent_chat: Option<ParentChatContext>,
     panel_state: ChatRightPanelState,
     last_right_panel_revision: u64,
     last_bots_revision: u64,
+    last_remote_peers_revision: u64,
     sidebar_open: bool,
     sidebar_width_px: u32,
     last_sidebar_width_revision: u64,
@@ -86,6 +90,11 @@ pub(crate) struct RightSidebarPane {
     side_panes: HashMap<ChatId, HostedSideChat>,
     bot_panes: HashMap<BotId, Entity<BotPanelView>>,
     bot_tab_badges: Vec<(BotId, String, u32, bool)>,
+    remote_bot: Option<(DeviceId, BotId)>,
+    remote_panel_open: bool,
+    remote_panel_maximized: bool,
+    remote_bot_tab_meta: Option<(String, u32, bool)>,
+    remote_bot_panes: HashMap<(DeviceId, BotId), Entity<BotPanelView>>,
     pending_prompts: HashMap<ChatId, String>,
     pending_quotes: HashMap<ChatId, Vec<String>>,
     window_handle: AnyWindowHandle,
@@ -110,6 +119,7 @@ impl RightSidebarPane {
             sidebar_width_px,
             last_sidebar_width_revision,
             window_runtime,
+            remote_peers,
         ) = {
             let s = store.read(cx);
 
@@ -120,13 +130,26 @@ impl RightSidebarPane {
                 s.sidebar_width().round() as u32,
                 s.sidebar_width_revision(),
                 s.window_runtime().clone(),
+                s.remote_peers_store().clone(),
             )
         };
 
+        let last_remote_peers_revision = remote_peers.read(cx).revision();
         let window_visible = window_runtime.read(cx).window_visible();
 
         let store_sub = cx.observe(&store, |this, _store, cx| {
             this.sync_from_store_if_needed(cx);
+        });
+
+        let remote_peers_sub = cx.observe(&remote_peers, |this, rp, cx| {
+            let rev = rp.read(cx).revision();
+
+            if rev == this.last_remote_peers_revision {
+                return;
+            }
+
+            this.last_remote_peers_revision = rev;
+            this.sync_remote_bot_meta(cx);
         });
 
         let window_runtime_sub = cx.observe(&window_runtime, |this, rt, cx| {
@@ -142,7 +165,13 @@ impl RightSidebarPane {
 
         let [theme_sub, locale_sub] = observe_theme_locale(cx);
 
-        let mut subscriptions = vec![store_sub, window_runtime_sub, theme_sub, locale_sub];
+        let mut subscriptions = vec![
+            store_sub,
+            remote_peers_sub,
+            window_runtime_sub,
+            theme_sub,
+            locale_sub,
+        ];
 
         let is_fullscreen = window.is_fullscreen();
 
@@ -169,11 +198,13 @@ impl RightSidebarPane {
 
         Self {
             store,
+            remote_peers,
             overlays,
             parent_chat: None,
             panel_state: ChatRightPanelState::default(),
             last_right_panel_revision,
             last_bots_revision,
+            last_remote_peers_revision,
             sidebar_open,
             sidebar_width_px,
             last_sidebar_width_revision,
@@ -182,6 +213,11 @@ impl RightSidebarPane {
             side_panes: HashMap::new(),
             bot_panes: HashMap::new(),
             bot_tab_badges: Vec::new(),
+            remote_bot: None,
+            remote_panel_open: false,
+            remote_panel_maximized: false,
+            remote_bot_tab_meta: None,
+            remote_bot_panes: HashMap::new(),
             pending_prompts: HashMap::new(),
             pending_quotes: HashMap::new(),
             window_handle: window.window_handle(),
@@ -238,6 +274,106 @@ impl RightSidebarPane {
         } else {
             self.scroll_active_tab_into_view();
         }
+    }
+
+    pub(crate) fn set_remote_bot(
+        &mut self,
+        remote_bot: Option<(DeviceId, BotId)>,
+        open: bool,
+        maximized: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let effective_open = open && remote_bot.is_some();
+        let effective_max = maximized && effective_open;
+
+        if self.remote_bot == remote_bot
+            && self.remote_panel_open == effective_open
+            && self.remote_panel_maximized == effective_max
+        {
+            return;
+        }
+
+        let max_changed = self.remote_panel_maximized != effective_max;
+        self.remote_bot = remote_bot;
+        self.remote_panel_open = effective_open;
+        self.remote_panel_maximized = effective_max;
+
+        if effective_max {
+            let s = self.store.read(cx);
+            self.sidebar_open = s.sidebar_open();
+            self.sidebar_width_px = s.sidebar_width().round() as u32;
+            self.last_sidebar_width_revision = s.sidebar_width_revision();
+        }
+
+        self.animate_left_inset = max_changed && effective_open;
+
+        if let Some((host_id, bot_id)) = self.remote_bot.clone() {
+            self.ensure_remote_bot_pane_mounted(&host_id, &bot_id, cx);
+        }
+
+        self.prune_remote_bot_panes(cx);
+        self.remote_bot_tab_meta = self.capture_remote_bot_tab_meta(cx);
+        self.sync_bot_panes_active(cx);
+        cx.notify();
+    }
+
+    fn capture_remote_bot_tab_meta(&self, cx: &Context<Self>) -> Option<(String, u32, bool)> {
+        let (host_id, bot_id) = self.remote_bot.as_ref()?;
+        let rp = self.remote_peers.read(cx);
+        let summary = rp.remote_bot(host_id, bot_id)?;
+
+        Some((
+            summary.name.clone(),
+            summary.needs_you_count,
+            summary.active_run_count > 0,
+        ))
+    }
+
+    fn prune_remote_bot_panes(&mut self, cx: &Context<Self>) {
+        let rp = self.remote_peers.read(cx);
+
+        self.remote_bot_panes
+            .retain(|(host_id, bot_id), _| rp.remote_bot(host_id, bot_id).is_some());
+    }
+
+    fn sync_remote_bot_meta(&mut self, cx: &mut Context<Self>) {
+        self.prune_remote_bot_panes(cx);
+
+        if self.remote_bot.is_none() {
+            return;
+        }
+
+        let next_meta = self.capture_remote_bot_tab_meta(cx);
+
+        if self.remote_bot_tab_meta != next_meta {
+            self.remote_bot_tab_meta = next_meta;
+            cx.notify();
+        }
+    }
+
+    fn ensure_remote_bot_pane_mounted(
+        &mut self,
+        host_id: &DeviceId,
+        bot_id: &BotId,
+        cx: &mut Context<Self>,
+    ) -> Entity<BotPanelView> {
+        let key = (host_id.clone(), bot_id.clone());
+
+        if let Some(pane) = self.remote_bot_panes.get(&key) {
+            return pane.clone();
+        }
+
+        let store = self.store.clone();
+        let overlays = self.overlays.clone();
+        let window_handle = self.window_handle;
+        let hid = host_id.clone();
+        let bid = bot_id.clone();
+
+        let pane =
+            cx.new(|cx| BotPanelView::new_remote(hid, bid, store, overlays, window_handle, cx));
+        self.remote_bot_panes.insert(key, pane.clone());
+
+        pane
     }
 
     pub(crate) fn flush_pending_drafts(&mut self, cx: &mut App) {
@@ -818,14 +954,28 @@ impl RightSidebarPane {
     }
 
     fn sync_bot_panes_active(&self, cx: &mut Context<Self>) {
-        let active_bot_id = if self.window_visible && self.panel_state.open {
-            self.panel_state.active_bot_panel_id()
+        let active_local_bot =
+            if self.window_visible && self.remote_bot.is_none() && self.panel_state.open {
+                self.panel_state.active_bot_panel_id()
+            } else {
+                None
+            };
+
+        for (bot_id, pane) in &self.bot_panes {
+            let is_active = active_local_bot == Some(bot_id);
+            pane.update(cx, |pane, cx| {
+                pane.set_active(is_active, cx);
+            });
+        }
+
+        let active_remote_bot = if self.window_visible && self.remote_panel_open {
+            self.remote_bot.as_ref()
         } else {
             None
         };
 
-        for (bot_id, pane) in &self.bot_panes {
-            let is_active = active_bot_id == Some(bot_id);
+        for (key, pane) in &self.remote_bot_panes {
+            let is_active = active_remote_bot == Some(key);
             pane.update(cx, |pane, cx| {
                 pane.set_active(is_active, cx);
             });
@@ -917,6 +1067,10 @@ impl RightSidebarPane {
     }
 
     fn render_tab_strip(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        if let Some((host_id, bot_id)) = &self.remote_bot {
+            return self.render_remote_bot_tab_strip(host_id, bot_id, window, cx);
+        }
+
         let parent_id = self.parent_chat.as_ref().map(|p| p.chat_id.clone());
         let hidden_chats = self.panel_state.hidden_side_chats();
         let hidden_count = hidden_chats.len();
@@ -1072,6 +1226,144 @@ impl RightSidebarPane {
                     .h_full()
                     .gap(px(4.0))
                     .child(tabs_viewport)
+                    .child(right_actions),
+            );
+
+        if capabilities().uses_custom_titlebar_chrome {
+            strip = strip.window_control_area(WindowControlArea::Drag);
+        }
+
+        strip
+    }
+
+    fn render_remote_bot_tab_strip(
+        &self,
+        host_id: &DeviceId,
+        bot_id: &BotId,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let theme = cx.theme();
+        let (title, badge_count, is_working) = self
+            .remote_bot_tab_meta
+            .clone()
+            .unwrap_or_else(|| (tr!(cx, "bot.section_title").to_string(), 0, false));
+        let tab_dom_id = format!("remote-bot-{}-{}", host_id.as_str(), bot_id.as_str());
+        let rp_close = self.remote_peers.clone();
+        let rp_mid = self.remote_peers.clone();
+        let rp_max = self.remote_peers.clone();
+
+        let leading = if is_working {
+            DotPulseSpinner::new(SharedString::from(format!(
+                "right-tab-spinner-{tab_dom_id}"
+            )))
+            .size(px(4.5))
+            .color(theme.accent)
+            .into_any_element()
+        } else {
+            Icon::new(IconName::Cloud)
+                .size(px(11.5))
+                .color(theme.accent)
+                .into_any_element()
+        };
+
+        let mut pill = TabPill::new(
+            format!("right-sidebar-tab-{tab_dom_id}"),
+            SharedString::from(title),
+        )
+        .selected(true)
+        .min_width(px(TAB_PILL_MIN_WIDTH_PX))
+        .max_width(px(TAB_PILL_MAX_WIDTH_PX))
+        .leading(leading)
+        .on_middle_click(move |_ev, _window, cx| {
+            rp_mid.update(cx, |rp, cx| {
+                rp.set_remote_bot_panel_open(false, cx);
+            });
+        })
+        .close_button(
+            format!("right-sidebar-tab-close-{tab_dom_id}"),
+            tr!(cx, "side_chat.close_tab"),
+            move |_ev, _window, cx| {
+                rp_close.update(cx, |rp, cx| {
+                    rp.set_remote_bot_panel_open(false, cx);
+                });
+            },
+        );
+
+        if badge_count > 0 {
+            pill = pill.badge(Badge::new(badge_count.to_string()).tone(UiTone::Warn));
+        }
+
+        let max_icon = if self.remote_panel_maximized {
+            IconName::Minimize2
+        } else {
+            IconName::Maximize2
+        };
+
+        let max_tip = if self.remote_panel_maximized {
+            tr!(cx, "side_chat.restore_panel")
+        } else {
+            tr!(cx, "side_chat.maximize_panel")
+        };
+
+        let right_actions = h_stack(2.0)
+            .flex_shrink_0()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                IconButton::new("right-sidebar-maximize-icon", max_icon)
+                    .debug_selector(|| "right-sidebar-maximize-btn".to_string())
+                    .size(UiSize::Xs)
+                    .ghost()
+                    .tooltip(tooltip_text(max_tip))
+                    .on_click(move |_ev, _window, cx| {
+                        cx.stop_propagation();
+                        rp_max.update(cx, |rp, cx| {
+                            rp.toggle_remote_bot_panel_maximized(cx);
+                        });
+                    }),
+            );
+
+        let left_inset_target = if self.remote_panel_maximized {
+            topbar_left_inset_px(self.sidebar_open, self.sidebar_width_px as f32, window)
+        } else {
+            px(4.0)
+        };
+
+        let left_inset_playback = if self.animate_left_inset {
+            SpringPlayback::Running
+        } else {
+            SpringPlayback::Completed
+        };
+
+        let left_spacer = div()
+            .debug_selector(|| "right-sidebar-left-inset".to_string())
+            .h_full()
+            .flex_shrink_0()
+            .with_spring(
+                "right-sidebar-left-inset-spring",
+                SpringAnimation::new(CollapsiblePaneMotion::DEFAULT_SPRING)
+                    .to(left_inset_target)
+                    .with_epsilon(0.5)
+                    .playback(left_inset_playback),
+                |spacer, current_width: Pixels| spacer.w(current_width.max(px(0.0))),
+            );
+
+        let right_reserve = (topbar_right_cluster_reserve_px(true, window) - INSET_MARGIN).max(4.0);
+
+        let mut strip = div()
+            .debug_selector(|| "right-sidebar-tab-strip".to_string())
+            .flex()
+            .items_center()
+            .h(px(TITLEBAR_HEIGHT))
+            .pr(px(right_reserve))
+            .flex_shrink_0()
+            .child(left_spacer)
+            .child(
+                h_between()
+                    .flex_min_w_0()
+                    .h_full()
+                    .gap(px(4.0))
+                    .child(h_stack(4.0).flex_min_w_0().child(pill))
                     .child(right_actions),
             );
 
@@ -1337,7 +1629,12 @@ impl RightSidebarPane {
 
 impl Render for RightSidebarPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if let Some(pane) = self
+        let body = if let Some(remote_key) = &self.remote_bot {
+            self.remote_bot_panes
+                .get(remote_key)
+                .cloned()
+                .map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
+        } else if let Some(pane) = self
             .panel_state
             .active_side_chat_id()
             .and_then(|id| self.side_panes.get(id))

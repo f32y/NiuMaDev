@@ -157,23 +157,38 @@ impl TopbarView {
         }
 
         if let Some(remote) = &self.remote_breadcrumb {
+            let is_bot_chat = remote.bot_id.is_some();
+
             container = container.child(
                 h_stack(6.0)
                     .flex_shrink_0()
-                    .text_color(if remote.workspace_name.is_some() {
+                    .text_color(if remote.workspace_name.is_some() || is_bot_chat {
                         theme.fg_muted
                     } else {
                         theme.fg_primary
                     })
                     .child(
-                        Icon::new(IconName::Monitor)
-                            .size(px(13.0))
-                            .color(theme.fg_muted),
+                        Icon::new(if is_bot_chat {
+                            IconName::Cloud
+                        } else {
+                            IconName::Monitor
+                        })
+                        .size(px(13.0))
+                        .color(theme.fg_muted),
                     )
                     .child(remote.host_name.clone()),
             );
 
-            if let Some(ws_name) = &remote.workspace_name {
+            if let Some(bot_name) = &remote.bot_name {
+                container = container
+                    .child(div().text_color(theme.fg_muted).child("/"))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(theme.fg_muted)
+                            .child(bot_name.clone()),
+                    );
+            } else if let Some(ws_name) = &remote.workspace_name {
                 container = container
                     .child(div().text_color(theme.fg_muted).child("/"))
                     .child(

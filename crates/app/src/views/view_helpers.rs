@@ -9,14 +9,14 @@ use gpui::{
     SharedString, Subscription, Task, WeakEntity,
 };
 use gpui_tokio::Tokio;
-use nmd_base::id::{ChatId, DeviceId, ProviderId, WorkspaceId};
+use nmd_base::id::{BotId, ChatId, DeviceId, ProviderId, WorkspaceId};
 use nmd_i18n::{UiLocale, translate_in_app};
 use nmd_protocol::provider::{ModelDiscoverySource, ProviderStatus};
 use nmd_remote::HostConnectionState;
 use nmd_remote_core::protocol::{RemoteCommand, RemoteConnectionPath, RemoteDevicePlatform};
 use nmd_ui::{TextInputView, Theme, ToastTone, UiTone};
 
-use crate::app_state::{AppState, ProviderModelNotice};
+use crate::app_state::{ActiveSurface, AppState, ProviderModelNotice};
 use crate::views::shell_overlays::{OverlayToastExt, ShellOverlayState};
 
 /// Subscribes an always-visible view to `Theme` and `UiLocale` updates.
@@ -418,6 +418,61 @@ pub(crate) fn spawn_remote_command_with_toast(
 
         if let Some(err) = err_msg {
             overlays.toast_err_async(err, None, cx);
+        }
+    })
+    .detach();
+}
+
+/// Opens (or lazily creates) a remote Bot's home chat, selects it on the remote peer store,
+/// switches to the workspace surface, and optionally opens the right-side Bot panel.
+pub(crate) fn open_remote_bot_home_chat(
+    store: &Entity<AppState>,
+    overlays: &Entity<ShellOverlayState>,
+    host_id: DeviceId,
+    bot_id: BotId,
+    open_panel: bool,
+    cx: &mut App,
+) {
+    let Some(manager) = store.read(cx).runtime().remote_peers() else {
+        return;
+    };
+
+    let store_ref = store.clone();
+    let remote_peers = store.read(cx).remote_peers_store().clone();
+    let overlays_ref = overlays.clone();
+    let rpc_host_id = host_id.clone();
+    let rpc_bot_id = bot_id.clone();
+
+    let task = Tokio::spawn(cx, async move {
+        manager.open_bot_home_chat(rpc_host_id, rpc_bot_id).await
+    });
+
+    cx.spawn(async move |cx| match task.await {
+        Ok(Ok(chat)) => {
+            let title = chat.display_title().to_string();
+
+            cx.update(|cx| {
+                remote_peers.update(cx, |rp, cx| {
+                    rp.select_remote_bot_chat(
+                        host_id,
+                        bot_id,
+                        chat.chat_id,
+                        Some(title),
+                        open_panel,
+                        cx,
+                    );
+                });
+
+                store_ref.update(cx, |store, cx| {
+                    store.set_surface(ActiveSurface::Workspace, cx);
+                });
+            });
+        }
+        Ok(Err(err)) => {
+            overlays_ref.toast_err_async(err.to_string(), None, cx);
+        }
+        Err(err) => {
+            overlays_ref.toast_err_async(err.to_string(), None, cx);
         }
     })
     .detach();

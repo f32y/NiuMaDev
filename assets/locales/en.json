@@ -1891,6 +1891,8 @@
     "name_placeholder": "e.g. Research Assistant",
     "emoji_label": "Avatar Emoji (optional)",
     "emoji_placeholder": "🤖",
+    "host_label": "Machine",
+    "host_local": "This Device",
     "provider_label": "Provider",
     "model_label": "Model Override (optional)",
     "model_placeholder": "Leave blank to use provider default",

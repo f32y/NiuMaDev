@@ -1,20 +1,20 @@
 //! Remote RPC handlers for Bot catalog listing, Home chat resolution, work items, and automations.
 
 use nmd_base::FieldUpdate;
-use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId, BotItemId, ProviderId};
+use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId, BotItemId, ChatId, ProviderId};
 use nmd_bot::home::managed_agents_md;
 use nmd_bot::{
     BotError, BotItemRef, CreateBotAutomationRequest, CreateBotChatRequest, CreateBotInput,
-    UpdateBotAutomationRequest, UpdateBotItemRequest,
+    CreateBotItemRequest, UpdateBotAutomationRequest, UpdateBotItemRequest,
 };
 use nmd_protocol::bot::{
-    BotActorType, BotAutomationSchedule, BotAutomationTargetMode, BotItemStatus, BotSessionMode,
-    BotUpdate,
+    BotActorType, BotAutomationPipeline, BotAutomationPrecheck, BotAutomationSchedule,
+    BotAutomationTargetMode, BotItemStatus, BotSessionMode, BotUpdate,
 };
 use nmd_remote_core::protocol::{
     RemoteBotAutomationRunSummary, RemoteBotAutomationSummary, RemoteBotDetailPayload,
-    RemoteBotFileKind, RemoteBotFilesPayload, RemoteBotItemSummary, RemoteBotSummary, RemoteError,
-    RemoteErrorCode,
+    RemoteBotFileKind, RemoteBotFilesPayload, RemoteBotItemDetailPayload, RemoteBotItemSummary,
+    RemoteBotSummary, RemoteBotWriteFileResult, RemoteError, RemoteErrorCode,
 };
 use serde_json::Value;
 
@@ -25,6 +25,9 @@ pub(super) struct BotCreateRequest {
     pub(super) name: String,
     pub(super) provider_id: ProviderId,
     pub(super) description: Option<String>,
+    pub(super) model_override: Option<String>,
+    pub(super) thought_level_override: Option<String>,
+    pub(super) permission_mode: Option<String>,
     pub(super) avatar_emoji: Option<String>,
     pub(super) avatar_color: Option<String>,
 }
@@ -34,8 +37,20 @@ pub(super) struct BotUpdateRequest {
     pub(super) name: Option<String>,
     pub(super) paused: Option<bool>,
     pub(super) provider_id: Option<ProviderId>,
+    pub(super) model_override: Option<String>,
+    pub(super) thought_level_override: Option<String>,
+    pub(super) permission_mode: Option<String>,
     pub(super) avatar_emoji: Option<String>,
     pub(super) avatar_color: Option<String>,
+}
+
+pub(super) struct BotCreateItemRequest {
+    pub(super) bot_id: BotId,
+    pub(super) title: String,
+    pub(super) description: String,
+    pub(super) done_means: String,
+    pub(super) status: Option<BotItemStatus>,
+    pub(super) origin_chat_id: Option<ChatId>,
 }
 
 pub(super) struct BotAutomationUpsertRequest {
@@ -46,7 +61,20 @@ pub(super) struct BotAutomationUpsertRequest {
     pub(super) schedule: BotAutomationSchedule,
     pub(super) timezone: Option<String>,
     pub(super) target_mode: Option<BotAutomationTargetMode>,
+    pub(super) precheck: Option<BotAutomationPrecheck>,
+    pub(super) pipeline: Option<BotAutomationPipeline>,
+    pub(super) clear_precheck: bool,
+    pub(super) clear_pipeline: bool,
     pub(super) enabled: Option<bool>,
+    pub(super) missed_run_grace_ms: Option<u64>,
+}
+
+fn optional_string_field_update(value: Option<String>) -> FieldUpdate<String> {
+    match value {
+        None => FieldUpdate::Unchanged,
+        Some(raw) if raw.trim().is_empty() => FieldUpdate::Clear,
+        Some(raw) => FieldUpdate::Set(raw),
+    }
 }
 
 fn bot_err(err: BotError) -> RemoteError {
@@ -298,9 +326,9 @@ impl RemoteHostService {
                 name: req.name,
                 description: req.description,
                 provider_id: req.provider_id,
-                model_override: None,
-                thought_level_override: None,
-                permission_mode: None,
+                model_override: req.model_override,
+                thought_level_override: req.thought_level_override,
+                permission_mode: req.permission_mode,
                 avatar_emoji: req.avatar_emoji,
                 avatar_color: req.avatar_color,
             })
@@ -319,12 +347,11 @@ impl RemoteHostService {
             name: req.name,
             paused: req.paused,
             provider_id: req.provider_id,
-            avatar_emoji: req
-                .avatar_emoji
-                .map_or(FieldUpdate::Unchanged, FieldUpdate::Set),
-            avatar_color: req
-                .avatar_color
-                .map_or(FieldUpdate::Unchanged, FieldUpdate::Set),
+            model_override: optional_string_field_update(req.model_override),
+            thought_level_override: optional_string_field_update(req.thought_level_override),
+            permission_mode: optional_string_field_update(req.permission_mode),
+            avatar_emoji: optional_string_field_update(req.avatar_emoji),
+            avatar_color: optional_string_field_update(req.avatar_color),
             ..BotUpdate::default()
         };
 
@@ -350,6 +377,52 @@ impl RemoteHostService {
         ok_response()
     }
 
+    pub(super) async fn rpc_bot_create_item(
+        &self,
+        req: BotCreateItemRequest,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let created = svc
+            .create_item(CreateBotItemRequest {
+                bot_id: req.bot_id,
+                origin_chat_id: req.origin_chat_id,
+                title: req.title,
+                description: req.description,
+                done_means: req.done_means,
+                status: req.status.unwrap_or(BotItemStatus::Planned),
+                wait_note: None,
+                question: None,
+                links: Vec::new(),
+                actor_type: BotActorType::Owner,
+            })
+            .await
+            .map_err(bot_err)?;
+
+        to_json_value(RemoteBotItemSummary::from(&created))
+    }
+
+    pub(super) async fn rpc_bot_get_item_detail(
+        &self,
+        item_id: BotItemId,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let detail = svc
+            .get_item_detail(BotItemRef::Id(item_id))
+            .await
+            .map_err(bot_err)?;
+
+        to_json_value(RemoteBotItemDetailPayload {
+            item: RemoteBotItemSummary::from(&detail.item),
+            events: detail.events,
+        })
+    }
+
     pub(super) async fn rpc_bot_read_files(&self, bot_id: BotId) -> Result<Value, RemoteError> {
         let svc = self.bot_service().ok_or_else(|| {
             RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
@@ -364,12 +437,17 @@ impl RemoteHostService {
             .ok_or_else(|| RemoteError::new(RemoteErrorCode::NotFound, "Bot not found"))?;
 
         let files = svc.read_home_files(bot_id.clone()).await.map_err(bot_err)?;
+        let history = svc
+            .list_memory_history(bot_id.clone(), 25)
+            .await
+            .unwrap_or_default();
 
         to_json_value(RemoteBotFilesPayload {
             bot_id,
             soul_md: files.soul,
             memory_md: files.memory,
             agents_md: managed_agents_md(&bot_name),
+            history,
         })
     }
 
@@ -383,19 +461,38 @@ impl RemoteHostService {
             RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
         })?;
 
-        match file {
+        let history_entry = match file {
             RemoteBotFileKind::Soul => {
                 svc.save_soul(bot_id, content).await.map_err(bot_err)?;
+                None
             }
-            RemoteBotFileKind::Memory => {
-                let _ = svc
-                    .save_owner_memory(bot_id, content)
-                    .await
-                    .map_err(bot_err)?;
-            }
-        }
+            RemoteBotFileKind::Memory => svc
+                .save_owner_memory(bot_id, content)
+                .await
+                .map_err(bot_err)?,
+        };
 
-        ok_response()
+        to_json_value(RemoteBotWriteFileResult {
+            ok: true,
+            history_entry,
+        })
+    }
+
+    pub(super) async fn rpc_bot_undo_memory_history(
+        &self,
+        bot_id: BotId,
+        history_id: i64,
+    ) -> Result<Value, RemoteError> {
+        let svc = self.bot_service().ok_or_else(|| {
+            RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
+        })?;
+
+        let restored = svc
+            .undo_memory_history(bot_id, history_id)
+            .await
+            .map_err(bot_err)?;
+
+        to_json_value(restored)
     }
 
     pub(super) async fn rpc_bot_automation_upsert(
@@ -405,6 +502,22 @@ impl RemoteHostService {
         let svc = self.bot_service().ok_or_else(|| {
             RemoteError::new(RemoteErrorCode::Unavailable, "Bots feature is disabled")
         })?;
+
+        let precheck_update = if req.clear_precheck {
+            FieldUpdate::Clear
+        } else {
+            req.precheck
+                .clone()
+                .map_or(FieldUpdate::Unchanged, FieldUpdate::Set)
+        };
+
+        let pipeline_update = if req.clear_pipeline {
+            FieldUpdate::Clear
+        } else {
+            req.pipeline
+                .clone()
+                .map_or(FieldUpdate::Unchanged, FieldUpdate::Set)
+        };
 
         let record = if let Some(automation_id) = req.automation_id {
             svc.update_automation(UpdateBotAutomationRequest {
@@ -416,10 +529,10 @@ impl RemoteHostService {
                     .timezone
                     .map_or(FieldUpdate::Unchanged, FieldUpdate::Set),
                 target_mode: req.target_mode,
-                precheck: FieldUpdate::Unchanged,
-                pipeline: FieldUpdate::Unchanged,
+                precheck: precheck_update,
+                pipeline: pipeline_update,
                 enabled: req.enabled,
-                missed_run_grace_ms: None,
+                missed_run_grace_ms: req.missed_run_grace_ms,
             })
             .await
             .map_err(bot_err)?
@@ -431,10 +544,10 @@ impl RemoteHostService {
                 schedule: req.schedule,
                 timezone: req.timezone,
                 target_mode: req.target_mode.unwrap_or_default(),
-                precheck: None,
-                pipeline: None,
+                precheck: req.precheck,
+                pipeline: req.pipeline,
                 enabled: req.enabled.unwrap_or(true),
-                missed_run_grace_ms: None,
+                missed_run_grace_ms: req.missed_run_grace_ms,
             })
             .await
             .map_err(bot_err)?
@@ -464,5 +577,26 @@ impl RemoteHostService {
         }
 
         ok_response()
+    }
+
+    pub(super) async fn rpc_bot_dry_run_automation_script(
+        &self,
+        bot_id: BotId,
+        precheck: BotAutomationPrecheck,
+        pipeline: Option<BotAutomationPipeline>,
+    ) -> Result<Value, RemoteError> {
+        let scheduler = self.bot_scheduler().ok_or_else(|| {
+            RemoteError::new(
+                RemoteErrorCode::Unavailable,
+                "Bot automation scheduler is unavailable",
+            )
+        })?;
+
+        let result = scheduler
+            .dry_run_precheck(bot_id, precheck, pipeline)
+            .await
+            .map_err(bot_err)?;
+
+        to_json_value(result)
     }
 }

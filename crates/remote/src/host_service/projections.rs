@@ -137,6 +137,14 @@ impl RemoteHostService {
     }
 
     pub(super) async fn list_remote_providers(&self) -> Vec<RemoteProviderSummary> {
+        let mut model_caches = self
+            .inner
+            .runtime
+            .db()
+            .read(|db| db.list_provider_model_caches())
+            .await
+            .unwrap_or_default();
+
         self.inner
             .runtime
             .list_providers()
@@ -145,6 +153,7 @@ impl RemoteHostService {
             .into_iter()
             .map(|p| {
                 let ty = p.ty();
+                let models = model_caches.remove(&p.id).unwrap_or_default();
 
                 RemoteProviderSummary {
                     id: p.id,
@@ -157,6 +166,7 @@ impl RemoteHostService {
                     },
                     accent_color: p.accent_color,
                     enabled: p.enabled,
+                    models,
                 }
             })
             .collect()

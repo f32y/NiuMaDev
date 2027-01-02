@@ -2,6 +2,8 @@
 //! for hidden headless execution, login-shell environment injection, timeout process-tree
 //! termination, mode-aware bounded output capture, and 3-state outcome evaluation.
 
+pub use nmd_protocol::bot::ScriptEvaluation;
+
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -18,8 +20,7 @@ use nmd_platform::process::{
 use nmd_platform::process_stdio::{SpawnedProcessStdio, spawn_with_async_stdio};
 use nmd_protocol::bot::{
     BOT_SCRIPT_SCHEMA_VERSION, BotAutomationPrecheck, BotAutomationPrecheckResult, BotScriptAction,
-    BotScriptErrorEntry, BotScriptItem, BotScriptMode, BotScriptOutput,
-    MAX_BOT_PRECHECK_TIMEOUT_SECS,
+    BotScriptErrorEntry, BotScriptMode, BotScriptOutput, MAX_BOT_PRECHECK_TIMEOUT_SECS,
 };
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -42,28 +43,6 @@ pub const SCRIPT_EXIT_NOOP: i32 = 2;
 
 /// Maximum error snippet length extracted from stderr/stdout for diagnostic messages.
 const MAX_ERROR_SNIPPET_CHARS: usize = 240;
-
-/// Evaluated trigger decision produced from a completed `BotAutomationPrecheckResult`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ScriptEvaluation {
-    /// Proceed with execution; `items` is empty in `ExitCode` mode and non-empty in
-    /// `JsonFanOut` mode. Non-fatal script error entries are preserved in `script_errors`.
-    Dispatch {
-        root: Option<String>,
-        items: Vec<BotScriptItem>,
-        script_errors: Vec<String>,
-    },
-    /// Skip this cycle without invoking any Harness or consuming LLM tokens.
-    Noop {
-        reason: Option<String>,
-        script_errors: Vec<String>,
-    },
-    /// Script spawning, timeout, exit status, or JSON parsing failed.
-    Error {
-        message: String,
-        script_errors: Vec<String>,
-    },
-}
 
 /// Resolves the working directory for a trigger script, expanding `~/` and falling back to
 /// `default_cwd`.

@@ -5,6 +5,10 @@
 //! bounded report files (or falls back to assistant replies), and delivers a Fan-in summary
 //! to the Bot's Home Chat.
 
+pub use nmd_protocol::bot::{
+    ScriptDryRunItemPreview, ScriptDryRunResult, ScriptDryRunTargetPreview,
+};
+
 use std::collections::HashMap;
 use std::future::pending;
 use std::path::{Path, PathBuf};
@@ -311,37 +315,6 @@ impl AutomationPipelineExecutor for ChatRuntimePipelineExecutor {
                 .await
         })
     }
-}
-
-/// Preview of a single target rendered during `dry_run_script` (zero LLM tokens).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScriptDryRunTargetPreview {
-    pub target_id: String,
-    pub target_name: String,
-    pub provider_id: String,
-    pub model_override: Option<String>,
-    pub thought_level_override: Option<String>,
-    pub rendered_prompt: String,
-    pub unresolved_prompt_vars: Vec<String>,
-    pub rendered_report_path: Option<String>,
-    pub unresolved_report_vars: Vec<String>,
-}
-
-/// Preview of one script item rendered during `dry_run_script`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScriptDryRunItemPreview {
-    pub item_key: String,
-    pub label: Option<String>,
-    pub targets: Vec<ScriptDryRunTargetPreview>,
-}
-
-/// Structured result returned by `AutomationSchedulerService::dry_run_script`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScriptDryRunResult {
-    pub precheck: BotAutomationPrecheckResult,
-    pub evaluation: ScriptEvaluation,
-    pub effective_cwd: String,
-    pub items: Vec<ScriptDryRunItemPreview>,
 }
 
 /// Renders a dry-run preview of all `(item, target)` prompts and report paths without spawning

@@ -5,32 +5,37 @@ use gpui::{
     AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, div, px,
 };
+use gpui_tokio::Tokio;
 use nmd_app_core::{ToastMessage, ToastSpec};
 use nmd_base::FieldUpdate;
-use nmd_base::id::{BotId, ProviderId};
+use nmd_base::id::{BotId, DeviceId, ProviderId};
 use nmd_bot::CreateBotInput;
 use nmd_i18n::{UiLocale, tr};
 use nmd_protocol::bot::BotUpdate;
+use nmd_remote_core::protocol::RemoteProviderSummary;
 use nmd_ui::{
     AsyncWeakEntity, Button, Disableable, FormField, IconName, ModalDialog, ModalFooter,
     OVERLAY_PRIORITY_DIALOG_SELECT, Select, SelectAlign, SelectOption, StyledExt, TextAreaView,
     TextInputEvent, TextInputView, Theme, dismiss_active_select, h_stack, v_stack,
 };
 
+use crate::app_runtime::{RemoteBotCreateParams, RemoteBotUpdateParams};
 use crate::app_state::AppState;
 use crate::views::app_actions::{emit_err_toast_async, emit_toast, emit_toast_async};
 use crate::views::bot_panel::model_options::{
     BotModelOptionsCache, defer_ensure_bot_provider_models_loaded,
-    ensure_bot_provider_models_loaded, reconcile_thought_override_for_model,
+    ensure_bot_provider_models_loaded, reconcile_thought_override_for_target,
     render_bot_model_select, render_bot_thought_select,
 };
-use crate::views::bot_panel::selectable_bot_providers;
+use crate::views::bot_panel::selectable_bot_providers_for_target;
 use crate::views::shell_overlays::{OverlayToastExt, ShellOverlayState};
+use crate::views::view_helpers::open_remote_bot_home_chat;
 use crate::views::workspace_view::chat_session_host::resolve_chat_provider;
 
 pub(crate) struct BotFormDialog {
     store: Entity<AppState>,
     overlays: Entity<ShellOverlayState>,
+    target_host_id: Option<DeviceId>,
     editing_bot_id: Option<BotId>,
     name_input: Entity<TextInputView>,
     emoji_input: Entity<TextInputView>,
@@ -41,6 +46,8 @@ pub(crate) struct BotFormDialog {
     model_options_cache: BotModelOptionsCache,
     last_providers_revision: u64,
     last_health_refreshing_revision: u64,
+    last_remote_peers_revision: u64,
+    last_remote_hosts_sig: Vec<(DeviceId, String, Vec<RemoteProviderSummary>)>,
     locale_dirty: bool,
     submitting: bool,
     open: bool,
@@ -54,12 +61,17 @@ impl BotFormDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (last_providers_revision, health_store) = {
+        let (last_providers_revision, health_store, remote_peers) = {
             let s = store.read(cx);
-            (s.providers_revision(), s.provider_health_store().clone())
+            (
+                s.providers_revision(),
+                s.provider_health_store().clone(),
+                s.remote_peers_store().clone(),
+            )
         };
 
         let last_health_refreshing_revision = health_store.read(cx).refreshing_revision();
+        let last_remote_peers_revision = remote_peers.read(cx).revision();
 
         let name_input =
             cx.new(|cx| TextInputView::new(cx).placeholder(tr!(cx, "bot.name_placeholder")));
@@ -120,6 +132,34 @@ impl BotFormDialog {
             }
         });
 
+        let remote_peers_sub = cx.observe(&remote_peers, |this, rp, cx| {
+            let rev = rp.read(cx).revision();
+
+            if rev == this.last_remote_peers_revision {
+                return;
+            }
+
+            this.last_remote_peers_revision = rev;
+
+            if !this.open {
+                return;
+            }
+
+            let next_sig: Vec<(DeviceId, String, Vec<RemoteProviderSummary>)> = rp
+                .read(cx)
+                .snapshot()
+                .peers
+                .iter()
+                .filter(|p| p.connection_state.is_online() && p.bots_enabled)
+                .map(|p| (p.host_id.clone(), p.host_name.clone(), p.providers.clone()))
+                .collect();
+
+            if this.last_remote_hosts_sig != next_sig {
+                this.last_remote_hosts_sig = next_sig;
+                cx.notify();
+            }
+        });
+
         let theme_sub = cx.observe_global::<Theme>(|this, cx| {
             if this.open {
                 cx.notify();
@@ -138,6 +178,7 @@ impl BotFormDialog {
         Self {
             store,
             overlays,
+            target_host_id: None,
             editing_bot_id: None,
             name_input,
             emoji_input,
@@ -148,6 +189,8 @@ impl BotFormDialog {
             model_options_cache: BotModelOptionsCache::default(),
             last_providers_revision,
             last_health_refreshing_revision,
+            last_remote_peers_revision,
+            last_remote_hosts_sig: Vec::new(),
             locale_dirty: false,
             submitting: false,
             open: false,
@@ -157,6 +200,7 @@ impl BotFormDialog {
                 specialty_sub,
                 store_sub,
                 health_sub,
+                remote_peers_sub,
                 theme_sub,
                 locale_sub,
             ],
@@ -186,8 +230,9 @@ impl BotFormDialog {
         }
     }
 
-    pub(crate) fn open_for_bot(
+    pub(crate) fn open_for_bot_target(
         &mut self,
+        host_id: Option<DeviceId>,
         bot_id: Option<BotId>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -197,7 +242,72 @@ impl BotFormDialog {
         dismiss_active_select(cx);
         self.editing_bot_id = bot_id.clone();
 
-        let (name, emoji, model, thought, provider_id) = {
+        let effective_host = if let Some(hid) = host_id {
+            Some(hid)
+        } else if bot_id.is_none() && !self.store.read(cx).bots_enabled() {
+            self.store
+                .read(cx)
+                .remote_peers_store()
+                .read(cx)
+                .snapshot()
+                .peers
+                .iter()
+                .find(|p| p.connection_state.is_online() && p.bots_enabled)
+                .map(|p| p.host_id.clone())
+        } else {
+            None
+        };
+
+        self.target_host_id = effective_host.clone();
+
+        self.last_remote_hosts_sig = self
+            .store
+            .read(cx)
+            .remote_peers_store()
+            .read(cx)
+            .snapshot()
+            .peers
+            .iter()
+            .filter(|p| p.connection_state.is_online() && p.bots_enabled)
+            .map(|p| (p.host_id.clone(), p.host_name.clone(), p.providers.clone()))
+            .collect();
+
+        let (name, emoji, model, thought, provider_id) = if let Some(ref hid) = effective_host {
+            let rp_store = self.store.read(cx).remote_peers_store().clone();
+            let rp = rp_store.read(cx);
+
+            if let Some(id) = bot_id.as_ref()
+                && let Some(summary) = rp.remote_bot(hid, id)
+            {
+                (
+                    summary.name.clone(),
+                    summary.avatar_emoji.clone().unwrap_or_default(),
+                    summary
+                        .model_override
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    summary
+                        .thought_level_override
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string),
+                    Some(summary.provider_id.clone()),
+                )
+            } else {
+                let default_provider = rp.peer(hid).and_then(|peer| {
+                    peer.providers
+                        .iter()
+                        .find(|p| p.enabled)
+                        .or_else(|| peer.providers.first())
+                        .map(|p| p.id.clone())
+                });
+
+                (String::new(), String::new(), None, None, default_provider)
+            }
+        } else {
             let store = self.store.read(cx);
 
             if let Some(id) = bot_id.as_ref()
@@ -251,7 +361,9 @@ impl BotFormDialog {
         self.specialty_input
             .update(cx, |input, cx| input.set_text("", window, cx));
 
-        if let Some(pid) = provider_id {
+        if effective_host.is_none()
+            && let Some(pid) = provider_id
+        {
             defer_ensure_bot_provider_models_loaded(&self.store, pid, cx);
         }
 
@@ -261,7 +373,25 @@ impl BotFormDialog {
     }
 
     fn available_providers(&self, cx: &Context<Self>) -> Vec<(ProviderId, String)> {
-        selectable_bot_providers(self.store.read(cx))
+        selectable_bot_providers_for_target(self.store.read(cx), self.target_host_id.as_ref(), cx)
+    }
+
+    fn available_hosts(&self, cx: &Context<Self>) -> Vec<(Option<DeviceId>, String)> {
+        let mut hosts = Vec::new();
+
+        if self.store.read(cx).bots_enabled() {
+            hosts.push((None, tr!(cx, "bot.host_local").to_string()));
+        }
+
+        let rp_store = self.store.read(cx).remote_peers_store().clone();
+
+        for peer in &rp_store.read(cx).snapshot().peers {
+            if peer.connection_state.is_online() && peer.bots_enabled {
+                hosts.push((Some(peer.host_id.clone()), peer.host_name.clone()));
+            }
+        }
+
+        hosts
     }
 
     fn submit(&mut self, _window: &Window, cx: &mut Context<Self>) {
@@ -304,8 +434,9 @@ impl BotFormDialog {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
 
-        let thought = reconcile_thought_override_for_model(
+        let thought = reconcile_thought_override_for_target(
             self.store.read(cx),
+            self.target_host_id.as_ref(),
             Some(&provider_id),
             model.as_deref(),
             self.thought_level_override.as_deref(),
@@ -314,6 +445,122 @@ impl BotFormDialog {
 
         let specialty_raw = self.specialty_input.read(cx).text().trim().to_string();
         let specialty = (!specialty_raw.is_empty()).then_some(specialty_raw);
+
+        if let Some(host_id) = self.target_host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            self.submitting = true;
+            dismiss_active_select(cx);
+            cx.notify();
+
+            let overlays = self.overlays.downgrade();
+
+            if let Some(bot_id) = self.editing_bot_id.clone() {
+                let params = RemoteBotUpdateParams {
+                    bot_id,
+                    name: Some(name),
+                    paused: None,
+                    provider_id: Some(provider_id),
+                    model_override: Some(model.unwrap_or_default()),
+                    thought_level_override: Some(thought.unwrap_or_default()),
+                    permission_mode: None,
+                    avatar_emoji: Some(emoji.unwrap_or_default()),
+                    avatar_color: None,
+                };
+
+                let task =
+                    Tokio::spawn(cx, async move { manager.update_bot(host_id, params).await });
+
+                cx.spawn(async move |this, cx| {
+                    let res = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.submitting = false;
+                        cx.notify();
+                    });
+
+                    match res {
+                        Ok(Ok(summary)) => {
+                            let _ = overlays.update(cx, |overlays, cx| {
+                                overlays.dismiss_dialogs(cx);
+                            });
+                            let mut spec = ToastSpec::ok(ToastMessage::BotUpdated);
+                            spec.detail = Some(summary.name);
+                            emit_toast_async(&overlays, spec, cx);
+                        }
+                        Ok(Err(err)) => {
+                            emit_err_toast_async(&overlays, ToastMessage::BotSaveFailed, err, cx);
+                        }
+                        Err(err) => {
+                            emit_err_toast_async(&overlays, ToastMessage::BotSaveFailed, err, cx);
+                        }
+                    }
+                })
+                .detach();
+            } else {
+                let store = self.store.clone();
+                let overlays_strong = self.overlays.clone();
+                let host_for_open = host_id.clone();
+
+                let params = RemoteBotCreateParams {
+                    name,
+                    provider_id,
+                    description: specialty,
+                    model_override: model,
+                    thought_level_override: thought,
+                    permission_mode: None,
+                    avatar_emoji: emoji,
+                    avatar_color: None,
+                };
+
+                let task =
+                    Tokio::spawn(cx, async move { manager.create_bot(host_id, params).await });
+
+                cx.spawn(async move |this, cx| {
+                    let res = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.submitting = false;
+                        cx.notify();
+                    });
+
+                    match res {
+                        Ok(Ok(summary)) => {
+                            let bot_name = summary.name.clone();
+                            let bot_id = summary.bot_id.clone();
+
+                            cx.update(|cx| {
+                                overlays_strong.update(cx, |overlays, cx| {
+                                    overlays.dismiss_dialogs(cx);
+                                });
+
+                                open_remote_bot_home_chat(
+                                    &store,
+                                    &overlays_strong,
+                                    host_for_open,
+                                    bot_id,
+                                    true,
+                                    cx,
+                                );
+                            });
+
+                            let mut spec = ToastSpec::ok(ToastMessage::BotCreated);
+                            spec.detail = Some(bot_name);
+                            emit_toast_async(&overlays, spec, cx);
+                        }
+                        Ok(Err(err)) => {
+                            emit_err_toast_async(&overlays, ToastMessage::BotSaveFailed, err, cx);
+                        }
+                        Err(err) => {
+                            emit_err_toast_async(&overlays, ToastMessage::BotSaveFailed, err, cx);
+                        }
+                    }
+                })
+                .detach();
+            }
+
+            return;
+        }
 
         let (runtime, provider_cfg) = resolve_chat_provider(&self.store, &provider_id, cx);
         self.submitting = true;
@@ -429,9 +676,18 @@ impl Render for BotFormDialog {
         let overlays_cancel = self.overlays.clone();
         let this_submit = cx.entity().clone();
         let this_select = cx.entity().clone();
+        let this_host = cx.entity().clone();
         let this_model = cx.entity().clone();
         let this_thought = cx.entity().clone();
         let store_for_provider = self.store.clone();
+
+        let hosts = if !is_editing {
+            self.available_hosts(cx)
+        } else {
+            Vec::new()
+        };
+
+        let show_host_selector = !is_editing && hosts.iter().any(|(hid, _)| hid.is_some());
 
         let providers = self.available_providers(cx);
 
@@ -453,8 +709,9 @@ impl Render for BotFormDialog {
             .collect();
         let provider_ids: Vec<ProviderId> = providers.iter().map(|(id, _)| id.clone()).collect();
 
-        let resolved = self.model_options_cache.get_or_resolve(
+        let resolved = self.model_options_cache.get_or_resolve_for_target(
             self.store.read(cx),
+            self.target_host_id.as_ref(),
             effective_provider_id.as_ref(),
             self.model_override.as_deref(),
             self.thought_level_override.as_deref(),
@@ -474,8 +731,9 @@ impl Render for BotFormDialog {
                 let pid = provider_for_model_cb.clone();
 
                 this_model.update(cx, |this, cx| {
-                    let next_thought = reconcile_thought_override_for_model(
+                    let next_thought = reconcile_thought_override_for_target(
                         this.store.read(cx),
+                        this.target_host_id.as_ref(),
                         pid.as_ref(),
                         next_model.as_deref(),
                         this.thought_level_override.as_deref(),
@@ -528,7 +786,63 @@ impl Render for BotFormDialog {
             tr!(cx, "bot.create_confirm")
         };
 
-        let mut body = v_stack(12.0)
+        let mut body = v_stack(12.0);
+
+        if show_host_selector {
+            let host_idx = hosts
+                .iter()
+                .position(|(hid, _)| hid == &self.target_host_id)
+                .unwrap_or(0);
+
+            let host_options: Vec<SelectOption> = hosts
+                .iter()
+                .map(|(hid, label)| {
+                    SelectOption::new(label.clone()).leading_icon(if hid.is_some() {
+                        IconName::Cloud
+                    } else {
+                        IconName::Monitor
+                    })
+                })
+                .collect();
+
+            let host_ids: Vec<Option<DeviceId>> = hosts.into_iter().map(|(hid, _)| hid).collect();
+
+            body = body.child(FormField::new(
+                tr!(cx, "bot.host_label"),
+                Select::auto("bot-form-host-select", host_options, host_idx)
+                    .align(SelectAlign::Left)
+                    .min_width(px(260.0))
+                    .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
+                    .on_select(move |&idx, _window, cx| {
+                        if let Some(next_host) = host_ids.get(idx).cloned() {
+                            this_host.update(cx, |this, cx| {
+                                if this.target_host_id != next_host {
+                                    this.target_host_id = next_host;
+                                    let next_providers = this.available_providers(cx);
+                                    this.selected_provider_id =
+                                        next_providers.first().map(|(pid, _)| pid.clone());
+                                    this.model_override = None;
+                                    this.thought_level_override = None;
+
+                                    if this.target_host_id.is_none()
+                                        && let Some(pid) = this.selected_provider_id.clone()
+                                    {
+                                        defer_ensure_bot_provider_models_loaded(
+                                            &this.store,
+                                            pid,
+                                            cx,
+                                        );
+                                    }
+
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }),
+            ));
+        }
+
+        body = body
             .child(
                 h_stack(10.0)
                     .child(div().flex_min_w_0().child(FormField::new(
@@ -548,25 +862,26 @@ impl Render for BotFormDialog {
                     .priority(OVERLAY_PRIORITY_DIALOG_SELECT)
                     .on_select(move |&idx, _window, cx| {
                         if let Some(pid) = provider_ids.get(idx).cloned() {
-                            let mut changed = false;
+                            let mut load_local_models = false;
 
                             this_select.update(cx, |this, cx| {
                                 if this.selected_provider_id.as_ref() != Some(&pid) {
                                     this.selected_provider_id = Some(pid.clone());
                                     this.model_override = None;
                                     this.thought_level_override = None;
-                                    changed = true;
+                                    load_local_models = this.target_host_id.is_none();
                                     cx.notify();
                                 }
                             });
 
-                            if changed {
+                            if load_local_models {
                                 ensure_bot_provider_models_loaded(&store_for_provider, &pid, cx);
                             }
                         }
                     }),
-            ))
-            .child(FormField::new(tr!(cx, "bot.model_label"), model_select));
+            ));
+
+        body = body.child(FormField::new(tr!(cx, "bot.model_label"), model_select));
 
         if let Some(thought_el) = thought_select {
             body = body.child(FormField::new(tr!(cx, "bot.thought_label"), thought_el));

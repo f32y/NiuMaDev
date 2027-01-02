@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use crate::host_service::rpc::bots::{
-    BotAutomationUpsertRequest, BotCreateRequest, BotUpdateRequest,
+    BotAutomationUpsertRequest, BotCreateItemRequest, BotCreateRequest, BotUpdateRequest,
 };
 use crate::host_service::rpc::transfers::{
     ActiveDownloadStream, ActiveUploadStream, FileTransferOpenRequest,
@@ -719,6 +719,9 @@ impl RemoteHostService {
                 name,
                 provider_id,
                 description,
+                model_override,
+                thought_level_override,
+                permission_mode,
                 avatar_emoji,
                 avatar_color,
             } => {
@@ -726,6 +729,9 @@ impl RemoteHostService {
                     name,
                     provider_id,
                     description,
+                    model_override,
+                    thought_level_override,
+                    permission_mode,
                     avatar_emoji,
                     avatar_color,
                 })
@@ -736,6 +742,9 @@ impl RemoteHostService {
                 name,
                 paused,
                 provider_id,
+                model_override,
+                thought_level_override,
+                permission_mode,
                 avatar_emoji,
                 avatar_color,
             } => {
@@ -744,6 +753,9 @@ impl RemoteHostService {
                     name,
                     paused,
                     provider_id,
+                    model_override,
+                    thought_level_override,
+                    permission_mode,
                     avatar_emoji,
                     avatar_color,
                 })
@@ -753,12 +765,36 @@ impl RemoteHostService {
                 bot_id,
                 remove_home_dir,
             } => self.rpc_bot_delete(bot_id, remove_home_dir).await,
+            RemoteCommand::BotCreateItem {
+                bot_id,
+                title,
+                description,
+                done_means,
+                status,
+                origin_chat_id,
+            } => {
+                self.rpc_bot_create_item(BotCreateItemRequest {
+                    bot_id,
+                    title,
+                    description,
+                    done_means,
+                    status,
+                    origin_chat_id,
+                })
+                .await
+            }
+            RemoteCommand::BotGetItemDetail { item_id } => {
+                self.rpc_bot_get_item_detail(item_id).await
+            }
             RemoteCommand::BotReadFiles { bot_id } => self.rpc_bot_read_files(bot_id).await,
             RemoteCommand::BotWriteFile {
                 bot_id,
                 file,
                 content,
             } => self.rpc_bot_write_file(bot_id, file, content).await,
+            RemoteCommand::BotUndoMemoryHistory { bot_id, history_id } => {
+                self.rpc_bot_undo_memory_history(bot_id, history_id).await
+            }
             RemoteCommand::BotAutomationUpsert {
                 automation_id,
                 bot_id,
@@ -767,7 +803,12 @@ impl RemoteHostService {
                 schedule,
                 timezone,
                 target_mode,
+                precheck,
+                pipeline,
+                clear_precheck,
+                clear_pipeline,
                 enabled,
+                missed_run_grace_ms,
             } => {
                 self.rpc_bot_automation_upsert(BotAutomationUpsertRequest {
                     automation_id,
@@ -777,12 +818,25 @@ impl RemoteHostService {
                     schedule,
                     timezone,
                     target_mode,
+                    precheck,
+                    pipeline,
+                    clear_precheck,
+                    clear_pipeline,
                     enabled,
+                    missed_run_grace_ms,
                 })
                 .await
             }
             RemoteCommand::BotAutomationDelete { automation_id } => {
                 self.rpc_bot_automation_delete(automation_id).await
+            }
+            RemoteCommand::BotDryRunAutomationScript {
+                bot_id,
+                precheck,
+                pipeline,
+            } => {
+                self.rpc_bot_dry_run_automation_script(bot_id, precheck, pipeline)
+                    .await
             }
             RemoteCommand::ProviderSetEnabled {
                 provider_id,

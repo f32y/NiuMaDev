@@ -276,6 +276,7 @@ impl_str_enum!(BotItemEventType, parse => Updated {
 
 /// Persisted timeline event belonging to a Bot work item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BotItemEventRecord {
     pub id: i64,
@@ -623,6 +624,7 @@ impl BotPipelineTaskStatus {
 
 /// Persisted execution details for one target harness session in a Fan-out pipeline item run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BotPipelineTaskRun {
     pub target_id: String,
@@ -683,6 +685,7 @@ impl BotPipelineItemStatus {
 
 /// Persisted Fan-out / Fan-in execution record for a single script-emitted item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BotPipelineItemRun {
     pub item_key: String,
@@ -705,6 +708,7 @@ pub struct BotPipelineItemRun {
 
 /// Outcome captured from running a `BotAutomationPrecheck` shell command.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BotAutomationPrecheckResult {
     pub command: String,
@@ -873,6 +877,7 @@ pub struct BotAutomationRunUpdate {
 
 /// Persisted audit record for a `MEMORY.md` change supporting one-click Undo.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct BotMemoryHistoryEntry {
     pub id: i64,
@@ -884,6 +889,80 @@ pub struct BotMemoryHistoryEntry {
     pub before_text: String,
     pub after_text: String,
     pub created_at_ms: u64,
+}
+
+/// Evaluated trigger decision produced from a completed `BotAutomationPrecheckResult`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ScriptEvaluation {
+    /// Proceed with execution; `items` is empty in `ExitCode` mode and non-empty in
+    /// `JsonFanOut` mode. Non-fatal script error entries are preserved in `script_errors`.
+    #[serde(rename_all = "camelCase")]
+    Dispatch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        items: Vec<BotScriptItem>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        script_errors: Vec<String>,
+    },
+    /// Skip this cycle without invoking any Harness or consuming LLM tokens.
+    #[serde(rename_all = "camelCase")]
+    Noop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        script_errors: Vec<String>,
+    },
+    /// Script spawning, timeout, exit status, or JSON parsing failed.
+    #[serde(rename_all = "camelCase")]
+    Error {
+        message: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        script_errors: Vec<String>,
+    },
+}
+
+/// Preview of a single target rendered during `dry_run_script` (zero LLM tokens).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptDryRunTargetPreview {
+    pub target_id: String,
+    pub target_name: String,
+    pub provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_level_override: Option<String>,
+    pub rendered_prompt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_prompt_vars: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered_report_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unresolved_report_vars: Vec<String>,
+}
+
+/// Preview of one script item rendered during `dry_run_script`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptDryRunItemPreview {
+    pub item_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<ScriptDryRunTargetPreview>,
+}
+
+/// Structured result returned by `AutomationSchedulerService::dry_run_script`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScriptDryRunResult {
+    pub precheck: BotAutomationPrecheckResult,
+    pub evaluation: ScriptEvaluation,
+    pub effective_cwd: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<ScriptDryRunItemPreview>,
 }
 
 /// Immutable snapshot of all bots broadcast via `tokio::sync::watch`.

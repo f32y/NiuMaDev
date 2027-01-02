@@ -14,9 +14,10 @@ use nmd_base::id::{
 };
 use nmd_base::utils::{FieldUpdate, is_false};
 use nmd_protocol::bot::{
-    BotAutomationRecord, BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule,
-    BotAutomationTargetMode, BotAutomationTriggerType, BotItemQuestion, BotItemRecord,
-    BotItemStatus, BotSummary,
+    BotAutomationPipeline, BotAutomationPrecheck, BotAutomationPrecheckResult, BotAutomationRecord,
+    BotAutomationRunRecord, BotAutomationRunStatus, BotAutomationSchedule, BotAutomationTargetMode,
+    BotAutomationTriggerType, BotItemEventRecord, BotItemLink, BotItemQuestion, BotItemRecord,
+    BotItemStatus, BotMemoryHistoryEntry, BotPipelineItemRun, BotSummary,
 };
 use nmd_protocol::chat::{
     BackgroundTaskOutputDelta, BlobRef, ChatDelta, ChatPhase, ChatSnapshot, FileReference,
@@ -26,7 +27,7 @@ use nmd_protocol::json_de::{
     deserialize_with_map, take_default, take_opt, take_req, take_req_string, take_tag,
     unknown_variant,
 };
-use nmd_protocol::provider::{ProviderStatusSnapshot, ProviderType};
+use nmd_protocol::provider::{DiscoveredProviderModel, ProviderStatusSnapshot, ProviderType};
 use nmd_protocol::quota::ProviderQuotaSnapshot;
 use nmd_protocol::workspace::{ChatLifecycle, ChatType};
 #[cfg(feature = "schemars")]
@@ -335,6 +336,8 @@ pub struct RemoteProviderSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent_color: Option<String>,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<DiscoveredProviderModel>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -581,6 +584,28 @@ pub struct RemoteBotFilesPayload {
     pub soul_md: String,
     pub memory_md: String,
     pub agents_md: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<BotMemoryHistoryEntry>,
+}
+
+/// Response returned by `RemoteCommand::BotWriteFile` (backward-compatible with `{ "ok": true }`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotWriteFileResult {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_entry: Option<BotMemoryHistoryEntry>,
+}
+
+/// Combined work item detail and event timeline returned by `RemoteCommand::BotGetItemDetail`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteBotItemDetailPayload {
+    pub item: RemoteBotItemSummary,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<BotItemEventRecord>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -823,6 +848,12 @@ pub struct RemoteBotSummary {
     pub workspace_id: WorkspaceId,
     pub provider_id: ProviderId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_level_override: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_emoji: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar_color: Option<String>,
@@ -847,6 +878,9 @@ impl From<&BotSummary> for RemoteBotSummary {
             slug: summary.bot.slug.clone(),
             workspace_id: summary.bot.workspace_id.clone(),
             provider_id: summary.bot.provider_id.clone(),
+            model_override: summary.bot.model_override.clone(),
+            thought_level_override: summary.bot.thought_level_override.clone(),
+            permission_mode: summary.bot.permission_mode.clone(),
             avatar_emoji: summary.bot.avatar_emoji.clone(),
             avatar_color: summary.bot.avatar_color.clone(),
             home_chat_id: summary.bot.home_chat_id.clone(),
@@ -879,6 +913,8 @@ pub struct RemoteBotItemSummary {
     pub wait_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<BotItemQuestion>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<BotItemLink>,
     pub version: u64,
     pub last_activity_at_ms: u64,
     pub created_at_ms: u64,
@@ -898,6 +934,7 @@ impl From<&BotItemRecord> for RemoteBotItemSummary {
             status: item.status,
             wait_note: item.wait_note.clone(),
             question: item.question.clone(),
+            links: item.links.clone(),
             version: item.version,
             last_activity_at_ms: item.last_activity_at_ms,
             created_at_ms: item.created_at_ms,
@@ -919,9 +956,17 @@ pub struct RemoteBotAutomationSummary {
     pub schedule: BotAutomationSchedule,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timezone: Option<String>,
+    #[serde(default)]
+    pub target_mode: BotAutomationTargetMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<BotAutomationPrecheck>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<BotAutomationPipeline>,
     pub enabled: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub once: bool,
+    #[serde(default)]
+    pub missed_run_grace_ms: u64,
     #[serde(default, skip_serializing_if = "is_false")]
     pub has_precheck: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -942,8 +987,12 @@ impl From<&BotAutomationRecord> for RemoteBotAutomationSummary {
             prompt: auto.prompt.clone(),
             schedule: auto.schedule.clone(),
             timezone: auto.timezone.clone(),
+            target_mode: auto.target_mode.clone(),
+            precheck: auto.precheck.clone(),
+            pipeline: auto.pipeline.clone(),
             enabled: auto.enabled,
             once: auto.once,
+            missed_run_grace_ms: auto.missed_run_grace_ms,
             has_precheck: auto.precheck.is_some(),
             has_pipeline: auto.pipeline.is_some(),
             next_run_at_ms: auto.next_run_at_ms,
@@ -971,6 +1020,12 @@ pub struct RemoteBotAutomationRunSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<ChatId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub precheck: Option<BotAutomationPrecheckResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_runs: Vec<BotPipelineItemRun>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub script_errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_text: Option<String>,
@@ -989,6 +1044,9 @@ impl From<&BotAutomationRunRecord> for RemoteBotAutomationRunSummary {
             started_at_ms: run.started_at_ms,
             finished_at_ms: run.finished_at_ms,
             chat_id: run.chat_id.clone(),
+            precheck: run.precheck.clone(),
+            item_runs: run.item_runs.clone(),
+            script_errors: run.script_errors.clone(),
             summary_text: run.summary_text.clone(),
             error_text: run.error_text.clone(),
             created_at_ms: run.created_at_ms,
@@ -1684,6 +1742,24 @@ pub enum RemoteCommand {
         description: Option<String>,
         #[serde(
             default,
+            rename = "modelOverride",
+            skip_serializing_if = "Option::is_none"
+        )]
+        model_override: Option<String>,
+        #[serde(
+            default,
+            rename = "thoughtLevelOverride",
+            skip_serializing_if = "Option::is_none"
+        )]
+        thought_level_override: Option<String>,
+        #[serde(
+            default,
+            rename = "permissionMode",
+            skip_serializing_if = "Option::is_none"
+        )]
+        permission_mode: Option<String>,
+        #[serde(
+            default,
             rename = "avatarEmoji",
             skip_serializing_if = "Option::is_none"
         )]
@@ -1710,6 +1786,24 @@ pub enum RemoteCommand {
         provider_id: Option<ProviderId>,
         #[serde(
             default,
+            rename = "modelOverride",
+            skip_serializing_if = "Option::is_none"
+        )]
+        model_override: Option<String>,
+        #[serde(
+            default,
+            rename = "thoughtLevelOverride",
+            skip_serializing_if = "Option::is_none"
+        )]
+        thought_level_override: Option<String>,
+        #[serde(
+            default,
+            rename = "permissionMode",
+            skip_serializing_if = "Option::is_none"
+        )]
+        permission_mode: Option<String>,
+        #[serde(
+            default,
             rename = "avatarEmoji",
             skip_serializing_if = "Option::is_none"
         )]
@@ -1731,6 +1825,31 @@ pub enum RemoteCommand {
         )]
         remove_home_dir: Option<bool>,
     },
+    BotCreateItem {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        title: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        description: String,
+        #[serde(
+            default,
+            rename = "doneMeans",
+            skip_serializing_if = "String::is_empty"
+        )]
+        done_means: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<BotItemStatus>,
+        #[serde(
+            default,
+            rename = "originChatId",
+            skip_serializing_if = "Option::is_none"
+        )]
+        origin_chat_id: Option<ChatId>,
+    },
+    BotGetItemDetail {
+        #[serde(rename = "itemId")]
+        item_id: BotItemId,
+    },
     BotReadFiles {
         #[serde(rename = "botId")]
         bot_id: BotId,
@@ -1740,6 +1859,12 @@ pub enum RemoteCommand {
         bot_id: BotId,
         file: RemoteBotFileKind,
         content: String,
+    },
+    BotUndoMemoryHistory {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        #[serde(rename = "historyId")]
+        history_id: i64,
     },
     BotAutomationUpsert {
         #[serde(
@@ -1762,11 +1887,32 @@ pub enum RemoteCommand {
         )]
         target_mode: Option<BotAutomationTargetMode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        precheck: Option<BotAutomationPrecheck>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pipeline: Option<BotAutomationPipeline>,
+        #[serde(default, rename = "clearPrecheck", skip_serializing_if = "is_false")]
+        clear_precheck: bool,
+        #[serde(default, rename = "clearPipeline", skip_serializing_if = "is_false")]
+        clear_pipeline: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         enabled: Option<bool>,
+        #[serde(
+            default,
+            rename = "missedRunGraceMs",
+            skip_serializing_if = "Option::is_none"
+        )]
+        missed_run_grace_ms: Option<u64>,
     },
     BotAutomationDelete {
         #[serde(rename = "automationId")]
         automation_id: BotAutomationId,
+    },
+    BotDryRunAutomationScript {
+        #[serde(rename = "botId")]
+        bot_id: BotId,
+        precheck: BotAutomationPrecheck,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pipeline: Option<BotAutomationPipeline>,
     },
     ProviderSetEnabled {
         #[serde(rename = "providerId")]
@@ -1851,6 +1997,7 @@ impl RemoteCommand {
             | Self::HtmlRenderGet { .. }
             | Self::BotList
             | Self::BotGetDetail { .. }
+            | Self::BotGetItemDetail { .. }
             | Self::BotReadFiles { .. }
             | Self::SideChatList { .. }
             | Self::ChatsSearch { .. }
@@ -1942,9 +2089,12 @@ impl RemoteCommand {
             | Self::BotCreate { .. }
             | Self::BotUpdate { .. }
             | Self::BotDelete { .. }
+            | Self::BotCreateItem { .. }
             | Self::BotWriteFile { .. }
+            | Self::BotUndoMemoryHistory { .. }
             | Self::BotAutomationUpsert { .. }
-            | Self::BotAutomationDelete { .. } => Some(RemoteCapabilityScope::BotControl),
+            | Self::BotAutomationDelete { .. }
+            | Self::BotDryRunAutomationScript { .. } => Some(RemoteCapabilityScope::BotControl),
         }
     }
 
@@ -2310,6 +2460,9 @@ impl RemoteCommand {
                 name: take_req_string(&mut map, "name")?,
                 provider_id: take_req(&mut map, "providerId")?,
                 description: take_opt(&mut map, "description")?,
+                model_override: take_opt(&mut map, "modelOverride")?,
+                thought_level_override: take_opt(&mut map, "thoughtLevelOverride")?,
+                permission_mode: take_opt(&mut map, "permissionMode")?,
                 avatar_emoji: take_opt(&mut map, "avatarEmoji")?,
                 avatar_color: take_opt(&mut map, "avatarColor")?,
             }),
@@ -2318,12 +2471,26 @@ impl RemoteCommand {
                 name: take_opt(&mut map, "name")?,
                 paused: take_opt(&mut map, "paused")?,
                 provider_id: take_opt(&mut map, "providerId")?,
+                model_override: take_opt(&mut map, "modelOverride")?,
+                thought_level_override: take_opt(&mut map, "thoughtLevelOverride")?,
+                permission_mode: take_opt(&mut map, "permissionMode")?,
                 avatar_emoji: take_opt(&mut map, "avatarEmoji")?,
                 avatar_color: take_opt(&mut map, "avatarColor")?,
             }),
             "bot_delete" => Ok(Self::BotDelete {
                 bot_id: take_req(&mut map, "botId")?,
                 remove_home_dir: take_opt(&mut map, "removeHomeDir")?,
+            }),
+            "bot_create_item" => Ok(Self::BotCreateItem {
+                bot_id: take_req(&mut map, "botId")?,
+                title: take_req_string(&mut map, "title")?,
+                description: take_default(&mut map, "description")?,
+                done_means: take_default(&mut map, "doneMeans")?,
+                status: take_opt(&mut map, "status")?,
+                origin_chat_id: take_opt(&mut map, "originChatId")?,
+            }),
+            "bot_get_item_detail" => Ok(Self::BotGetItemDetail {
+                item_id: take_req(&mut map, "itemId")?,
             }),
             "bot_read_files" => Ok(Self::BotReadFiles {
                 bot_id: take_req(&mut map, "botId")?,
@@ -2333,6 +2500,10 @@ impl RemoteCommand {
                 file: take_req(&mut map, "file")?,
                 content: take_req_string(&mut map, "content")?,
             }),
+            "bot_undo_memory_history" => Ok(Self::BotUndoMemoryHistory {
+                bot_id: take_req(&mut map, "botId")?,
+                history_id: take_req(&mut map, "historyId")?,
+            }),
             "bot_automation_upsert" => Ok(Self::BotAutomationUpsert {
                 automation_id: take_opt(&mut map, "automationId")?,
                 bot_id: take_req(&mut map, "botId")?,
@@ -2341,10 +2512,20 @@ impl RemoteCommand {
                 schedule: take_req(&mut map, "schedule")?,
                 timezone: take_opt(&mut map, "timezone")?,
                 target_mode: take_opt(&mut map, "targetMode")?,
+                precheck: take_opt(&mut map, "precheck")?,
+                pipeline: take_opt(&mut map, "pipeline")?,
+                clear_precheck: take_default(&mut map, "clearPrecheck")?,
+                clear_pipeline: take_default(&mut map, "clearPipeline")?,
                 enabled: take_opt(&mut map, "enabled")?,
+                missed_run_grace_ms: take_opt(&mut map, "missedRunGraceMs")?,
             }),
             "bot_automation_delete" => Ok(Self::BotAutomationDelete {
                 automation_id: take_req(&mut map, "automationId")?,
+            }),
+            "bot_dry_run_automation_script" => Ok(Self::BotDryRunAutomationScript {
+                bot_id: take_req(&mut map, "botId")?,
+                precheck: take_req(&mut map, "precheck")?,
+                pipeline: take_opt(&mut map, "pipeline")?,
             }),
             "provider_set_enabled" => Ok(Self::ProviderSetEnabled {
                 provider_id: take_req(&mut map, "providerId")?,
@@ -2550,6 +2731,10 @@ pub enum RemoteEvent {
         bots_enabled: bool,
         bots: Vec<RemoteBotSummary>,
     },
+    BotDetailChanged {
+        #[serde(default, rename = "botId", skip_serializing_if = "Option::is_none")]
+        bot_id: Option<BotId>,
+    },
 }
 
 impl RemoteEvent {
@@ -2609,6 +2794,9 @@ impl RemoteEvent {
             "bots_changed" => Ok(Self::BotsChanged {
                 bots_enabled: take_default(&mut map, "botsEnabled")?,
                 bots: take_default(&mut map, "bots")?,
+            }),
+            "bot_detail_changed" => Ok(Self::BotDetailChanged {
+                bot_id: take_opt(&mut map, "botId")?,
             }),
             other => Err(unknown_variant(other, &[])),
         }
@@ -2876,8 +3064,26 @@ mod tests {
                 name: "Ops Bot".into(),
                 provider_id: ProviderId::from("claude"),
                 description: Some("Handles ops".into()),
+                model_override: Some("claude-sonnet-4-5".into()),
+                thought_level_override: Some("high".into()),
+                permission_mode: None,
                 avatar_emoji: None,
                 avatar_color: None,
+            },
+            RemoteCommand::BotCreateItem {
+                bot_id: BotId::from("bot-1"),
+                title: "Check logs".into(),
+                description: "Verify error rate".into(),
+                done_means: String::new(),
+                status: Some(BotItemStatus::Planned),
+                origin_chat_id: None,
+            },
+            RemoteCommand::BotGetItemDetail {
+                item_id: BotItemId::from("item-1"),
+            },
+            RemoteCommand::BotUndoMemoryHistory {
+                bot_id: BotId::from("bot-1"),
+                history_id: 7,
             },
             RemoteCommand::BotWriteFile {
                 bot_id: BotId::from("bot-1"),

@@ -14,7 +14,7 @@ use gpui::{
     ParentElement, Pixels, Render, SpringAnimation, SpringPlayback, Styled, Subscription,
     WeakEntity, Window, WindowControlArea, div, px,
 };
-use nmd_base::id::{ChatId, DeviceId, TerminalId};
+use nmd_base::id::{BotId, ChatId, DeviceId, TerminalId};
 use nmd_i18n::tr;
 use nmd_platform::capabilities::capabilities;
 use nmd_ui::{
@@ -104,6 +104,9 @@ pub(super) struct RemoteBreadcrumbState {
     pub workspace_name: Option<String>,
     pub chat_id: Option<ChatId>,
     pub chat_title: Option<String>,
+    pub bot_id: Option<BotId>,
+    pub bot_name: Option<String>,
+    pub bot_panel_open: bool,
 }
 
 impl RemoteBreadcrumbState {
@@ -114,21 +117,43 @@ impl RemoteBreadcrumbState {
 
         let peer = rp.peer(host_id)?;
 
-        let selected_chat = rp
+        let selected_chat_id = rp
             .selected_remote_chat()
             .filter(|(h, _)| h == host_id)
-            .and_then(|(_, cid)| peer.chats.iter().find(|c| &c.chat_id == cid));
+            .map(|(_, cid)| cid.clone());
+
+        let selected_chat = selected_chat_id
+            .as_ref()
+            .and_then(|cid| peer.chats.iter().find(|c| &c.chat_id == cid));
+
+        let selected_bot = rp
+            .selected_remote_bot()
+            .filter(|(h, _)| h == host_id)
+            .and_then(|(_, bid)| peer.bots.iter().find(|b| &b.bot_id == bid));
 
         let workspace_name = selected_chat
             .and_then(|c| peer.workspaces.iter().find(|w| w.id == c.workspace_id))
             .map(|w| w.name.clone());
 
+        let chat_title = selected_chat
+            .map(|c| c.display_title().to_string())
+            .or_else(|| {
+                selected_bot.and_then(|bot| {
+                    rp.selected_remote_bot_chat_title()
+                        .map(str::to_string)
+                        .or_else(|| Some(bot.name.clone()))
+                })
+            });
+
         Some(Self {
             host_id: host_id.clone(),
             host_name: peer.host_name.clone(),
             workspace_name,
-            chat_id: selected_chat.map(|c| c.chat_id.clone()),
-            chat_title: selected_chat.map(|c| c.display_title().to_string()),
+            chat_id: selected_chat_id,
+            chat_title,
+            bot_id: selected_bot.map(|b| b.bot_id.clone()),
+            bot_name: selected_bot.map(|b| b.name.clone()),
+            bot_panel_open: selected_bot.is_some() && rp.remote_bot_panel_open(),
         })
     }
 }
@@ -283,6 +308,25 @@ impl TopbarView {
                 return;
             }
 
+            let prev_remote_open = this
+                .remote_breadcrumb
+                .as_ref()
+                .is_some_and(|b| b.bot_panel_open);
+            let next_remote_open = next_breadcrumb.as_ref().is_some_and(|b| b.bot_panel_open);
+
+            let switched_remote_bot = this
+                .remote_breadcrumb
+                .as_ref()
+                .and_then(|b| b.bot_id.as_ref())
+                != next_breadcrumb.as_ref().and_then(|b| b.bot_id.as_ref())
+                || &this.remote_active_target != next_target;
+
+            if switched_remote_bot {
+                this.animate_right_inset = false;
+            } else if prev_remote_open != next_remote_open {
+                this.animate_right_inset = true;
+            }
+
             this.remote_active_target = next_target.clone();
             this.remote_breadcrumb = next_breadcrumb;
 
@@ -375,10 +419,29 @@ impl Render for TopbarView {
             SpringPlayback::Completed
         };
 
-        let has_right_toggle = slice.active_surface == ActiveSurface::Workspace
-            && slice.chat_id.is_some()
-            && !slice.active_chat_hibernated
-            && slice.active_terminal.is_none();
+        let is_remote = matches!(self.remote_active_target, HostTarget::Remote(_));
+
+        let (has_right_toggle, right_panel_open) = if is_remote {
+            let has_bot = slice.active_surface == ActiveSurface::Workspace
+                && self
+                    .remote_breadcrumb
+                    .as_ref()
+                    .is_some_and(|b| b.bot_id.is_some());
+
+            let open = self
+                .remote_breadcrumb
+                .as_ref()
+                .is_some_and(|b| b.bot_panel_open);
+
+            (has_bot, open)
+        } else {
+            let has_toggle = slice.active_surface == ActiveSurface::Workspace
+                && slice.chat_id.is_some()
+                && !slice.active_chat_hibernated
+                && slice.active_terminal.is_none();
+
+            (has_toggle, slice.active_chat_right_panel_open)
+        };
 
         let outer_right_margin = if slice.active_surface == ActiveSurface::Workspace {
             INSET_MARGIN
@@ -390,7 +453,7 @@ impl Render for TopbarView {
             - outer_right_margin)
             .max(0.0);
 
-        let right_inset_target = if has_right_toggle && slice.active_chat_right_panel_open {
+        let right_inset_target = if has_right_toggle && right_panel_open {
             px(4.0)
         } else {
             px(right_reserve_px)
@@ -406,9 +469,32 @@ impl Render for TopbarView {
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-        if slice.active_surface == ActiveSurface::Workspace
-            && !matches!(self.remote_active_target, HostTarget::Remote(_))
-        {
+        if slice.active_surface == ActiveSurface::Workspace && is_remote {
+            if self
+                .remote_breadcrumb
+                .as_ref()
+                .is_some_and(|b| b.bot_id.is_some())
+            {
+                let remote_peers = self.store.read(cx).remote_peers_store().clone();
+                let bot_tip = tr!(cx, "bot.open_panel");
+
+                main_controls = main_controls.child(
+                    IconButton::new("topbar-open-remote-bot-panel", IconName::Bot)
+                        .debug_selector(|| "topbar-open-remote-bot-panel".to_string())
+                        .size(UiSize::Sm)
+                        .ghost()
+                        .icon_size(px(15.0))
+                        .icon_color(theme.accent)
+                        .stop_propagation()
+                        .tooltip_text(bot_tip)
+                        .on_click(move |_ev, _window, cx| {
+                            remote_peers.update(cx, |rp, cx| {
+                                rp.set_remote_bot_panel_open(true, cx);
+                            });
+                        }),
+                );
+            }
+        } else if slice.active_surface == ActiveSurface::Workspace {
             if let Some(term) = &slice.active_terminal
                 && !term.hibernated
             {

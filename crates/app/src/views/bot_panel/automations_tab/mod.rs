@@ -16,7 +16,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, px,
 };
 use nmd_base::FieldUpdate;
-use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId};
+use nmd_base::id::{BotAutomationId, BotAutomationRunId, BotId, DeviceId};
 use nmd_bot::{UpdateBotAutomationRequest, describe_schedule};
 use nmd_chat_ui::format_exact_timestamp;
 use nmd_i18n::tr;
@@ -35,18 +35,24 @@ use crate::app_runtime::{call_tokio, now_ms};
 use crate::app_state::{AppState, BotAutomationsStore};
 use crate::views::ShellOverlayState;
 use crate::views::bot_panel::{
-    bot_card, bot_card_section, bot_empty_state, observe_active_bot_store, spawn_bot_mutation,
+    bot_card, bot_card_section, bot_empty_state, bump_remote_bot_detail_if_ok,
+    observe_active_bot_store, spawn_bot_mutation,
 };
+use crate::views::view_helpers::observe_active_theme_locale;
 
 const MAX_VISIBLE_RUN_ENTRIES: usize = 10;
 
 pub(crate) struct BotAutomationsTab {
+    pub(super) host_id: Option<DeviceId>,
     pub(super) bot_id: BotId,
     pub(super) store: Entity<AppState>,
     bot_automations_store: Entity<BotAutomationsStore>,
     pub(super) overlays: Entity<ShellOverlayState>,
     active: bool,
     last_automations_revision: u64,
+    remote_automations: Vec<BotAutomationRecord>,
+    remote_runs: Vec<BotAutomationRunRecord>,
+    remote_version: u64,
     cached_automations_key: u64,
     cached_automations: Rc<[BotAutomationRecord]>,
     cached_run_entries_by_auto: HashMap<BotAutomationId, Rc<[AutomationRunListEntry]>>,
@@ -56,6 +62,7 @@ pub(crate) struct BotAutomationsTab {
 
 impl BotAutomationsTab {
     pub(crate) fn new(
+        host_id: Option<DeviceId>,
         bot_id: BotId,
         store: Entity<AppState>,
         overlays: Entity<ShellOverlayState>,
@@ -65,20 +72,30 @@ impl BotAutomationsTab {
         let bot_automations_store = store.read(cx).bot_automations_store().clone();
         let last_automations_revision = bot_automations_store.read(cx).revision();
 
-        let subscriptions = observe_active_bot_store(
-            &bot_automations_store,
-            |this: &Self| this.active,
-            Self::sync_from_store,
-            cx,
-        );
+        let subscriptions = if host_id.is_some() {
+            let [theme_sub, locale_sub] =
+                observe_active_theme_locale(cx, |this: &Self| this.active);
+            vec![theme_sub, locale_sub]
+        } else {
+            observe_active_bot_store(
+                &bot_automations_store,
+                |this: &Self| this.active,
+                Self::sync_from_store,
+                cx,
+            )
+        };
 
         let mut tab = Self {
+            host_id,
             bot_id,
             store,
             bot_automations_store,
             overlays,
             active,
             last_automations_revision,
+            remote_automations: Vec::new(),
+            remote_runs: Vec::new(),
+            remote_version: 0,
             cached_automations_key: u64::MAX,
             cached_automations: Rc::from([]),
             cached_run_entries_by_auto: HashMap::new(),
@@ -88,6 +105,26 @@ impl BotAutomationsTab {
         tab.ensure_cache(cx);
 
         tab
+    }
+
+    pub(super) fn set_remote_data(
+        &mut self,
+        automations: Vec<BotAutomationRecord>,
+        runs: Vec<BotAutomationRunRecord>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote_automations == automations && self.remote_runs == runs {
+            return;
+        }
+
+        self.remote_automations = automations;
+        self.remote_runs = runs;
+        self.remote_version = self.remote_version.wrapping_add(1);
+        self.ensure_cache(cx);
+
+        if self.active {
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -104,6 +141,10 @@ impl BotAutomationsTab {
     }
 
     fn sync_from_store(&mut self, cx: &Context<Self>) -> bool {
+        if self.host_id.is_some() {
+            return self.ensure_cache(cx);
+        }
+
         let rev = self.bot_automations_store.read(cx).revision();
 
         if rev == self.last_automations_revision {
@@ -111,35 +152,64 @@ impl BotAutomationsTab {
         }
 
         self.last_automations_revision = rev;
+
         self.ensure_cache(cx)
     }
 
     fn ensure_cache(&mut self, cx: &Context<Self>) -> bool {
-        if self.cached_automations_key == self.last_automations_revision {
+        let key = if self.host_id.is_some() {
+            self.remote_version
+        } else {
+            self.last_automations_revision
+        };
+
+        if self.cached_automations_key == key {
             return false;
         }
 
-        self.cached_automations_key = self.last_automations_revision;
-        let snapshot = self.bot_automations_store.read(cx).snapshot();
+        self.cached_automations_key = key;
 
-        let next_automations: Vec<BotAutomationRecord> = snapshot
-            .automations
-            .iter()
-            .filter(|auto| auto.bot_id == self.bot_id)
-            .cloned()
-            .collect();
+        let (next_automations, mut grouped_runs): (
+            Vec<BotAutomationRecord>,
+            HashMap<BotAutomationId, Vec<BotAutomationRunRecord>>,
+        ) = if self.host_id.is_some() {
+            let mut runs_map: HashMap<BotAutomationId, Vec<BotAutomationRunRecord>> =
+                HashMap::new();
 
-        let mut grouped_runs: HashMap<BotAutomationId, Vec<BotAutomationRunRecord>> =
-            HashMap::new();
-
-        for run in &snapshot.recent_runs {
-            if run.bot_id == self.bot_id {
-                grouped_runs
+            for run in &self.remote_runs {
+                runs_map
                     .entry(run.automation_id.clone())
                     .or_default()
                     .push(run.clone());
             }
-        }
+
+            (self.remote_automations.clone(), runs_map)
+        } else {
+            let snapshot = self.bot_automations_store.read(cx).snapshot();
+
+            let autos = snapshot
+                .automations
+                .iter()
+                .filter(|auto| auto.bot_id == self.bot_id)
+                .cloned()
+                .collect();
+
+            let mut runs_map: HashMap<BotAutomationId, Vec<BotAutomationRunRecord>> =
+                HashMap::new();
+
+            for run in &snapshot.recent_runs {
+                if run.bot_id == self.bot_id {
+                    runs_map
+                        .entry(run.automation_id.clone())
+                        .or_default()
+                        .push(run.clone());
+                }
+            }
+
+            (autos, runs_map)
+        };
+
+        let _ = &mut grouped_runs;
 
         let next_entries: HashMap<BotAutomationId, Rc<[AutomationRunListEntry]>> = grouped_runs
             .into_iter()
@@ -326,10 +396,18 @@ impl BotAutomationsTab {
                                 .tooltip(tooltip_text(tr!(cx, "bot.automation_edit")))
                                 .on_click(cx.listener(
                                     move |this, _ev, _window, cx| {
+                                        let host_id = this.host_id.clone();
                                         let bot_id = this.bot_id.clone();
                                         let auto = auto_for_edit.clone();
+
                                         this.overlays.update(cx, |overlays, cx| {
-                                            overlays.open_edit_bot_automation(bot_id, auto, cx);
+                                            if let Some(host_id) = host_id {
+                                                overlays.open_edit_remote_bot_automation(
+                                                    host_id, bot_id, auto, cx,
+                                                );
+                                            } else {
+                                                overlays.open_edit_bot_automation(bot_id, auto, cx);
+                                            }
                                         });
                                     },
                                 )),
@@ -432,6 +510,31 @@ impl BotAutomationsTab {
         enabled: bool,
         cx: &mut Context<Self>,
     ) {
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            let fut = call_tokio(cx, "remote set bot automation enabled failed", async move {
+                manager
+                    .set_bot_automation_enabled(host_id, automation_id, enabled)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                None,
+                |this, res, cx| {
+                    bump_remote_bot_detail_if_ok(&this.store, res, cx);
+                },
+                cx,
+            );
+
+            return;
+        }
+
         let runtime = self.store.read(cx).runtime().clone();
 
         let request = UpdateBotAutomationRequest {
@@ -455,6 +558,31 @@ impl BotAutomationsTab {
     }
 
     fn run_automation_now(&self, automation_id: BotAutomationId, cx: &mut Context<Self>) {
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            let fut = call_tokio(cx, "remote run bot automation now failed", async move {
+                manager
+                    .run_bot_automation_now(host_id, automation_id)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                Some(tr!(cx, "bot.automation_run_started_toast")),
+                |this, res, cx| {
+                    bump_remote_bot_detail_if_ok(&this.store, res, cx);
+                },
+                cx,
+            );
+
+            return;
+        }
+
         let scheduler = self.store.read(cx).runtime().automation_scheduler();
 
         let fut = call_tokio(cx, "run bot automation now task failed", async move {
@@ -472,6 +600,31 @@ impl BotAutomationsTab {
     }
 
     fn cancel_automation_run(&self, run_id: BotAutomationRunId, cx: &mut Context<Self>) {
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            let fut = call_tokio(cx, "remote cancel bot automation run failed", async move {
+                manager
+                    .cancel_bot_automation_run(host_id, run_id)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                Some(tr!(cx, "bot.automation_cancel_requested_toast")),
+                |this, res, cx| {
+                    bump_remote_bot_detail_if_ok(&this.store, res, cx);
+                },
+                cx,
+            );
+
+            return;
+        }
+
         let scheduler = self.store.read(cx).runtime().automation_scheduler();
 
         let fut = call_tokio(cx, "cancel bot automation run task failed", async move {
@@ -489,6 +642,31 @@ impl BotAutomationsTab {
     }
 
     fn delete_automation(&self, automation_id: BotAutomationId, cx: &mut Context<Self>) {
+        if let Some(host_id) = self.host_id.clone() {
+            let Some(manager) = self.store.read(cx).runtime().remote_peers() else {
+                return;
+            };
+
+            let fut = call_tokio(cx, "remote delete bot automation failed", async move {
+                manager
+                    .delete_bot_automation(host_id, automation_id)
+                    .await
+                    .map_err(anyhow::Error::from)
+            });
+
+            spawn_bot_mutation(
+                &self.overlays,
+                fut,
+                Some(tr!(cx, "bot.automation_deleted_toast")),
+                |this, res, cx| {
+                    bump_remote_bot_detail_if_ok(&this.store, res, cx);
+                },
+                cx,
+            );
+
+            return;
+        }
+
         let runtime = self.store.read(cx).runtime().clone();
 
         let fut = runtime.call_bot_service(cx, move |svc| async move {
@@ -518,9 +696,15 @@ impl Render for BotAutomationsTab {
                     .secondary()
                     .icon(IconName::Plus)
                     .on_click(cx.listener(|this, _ev, _window, cx| {
+                        let host_id = this.host_id.clone();
                         let bot_id = this.bot_id.clone();
+
                         this.overlays.update(cx, |overlays, cx| {
-                            overlays.open_create_bot_automation(bot_id, cx);
+                            if let Some(host_id) = host_id {
+                                overlays.open_create_remote_bot_automation(host_id, bot_id, cx);
+                            } else {
+                                overlays.open_create_bot_automation(bot_id, cx);
+                            }
                         });
                     })),
             ),

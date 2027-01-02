@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use nmd_base::id::{ChatId, DeviceId};
+use nmd_base::id::{BotId, ChatId, DeviceId};
 use nmd_base::now_ms;
 use nmd_bot::{AutomationSchedulerService, BotRuntimeService};
 use nmd_chat::host_events::HostEvent;
@@ -413,6 +413,10 @@ impl RemoteHostService {
 
                 if let Some(svc) = current_svc {
                     let mut catalog_rx = svc.subscribe_catalog();
+                    let mut items_rx = svc.subscribe_items();
+                    let mut automations_rx = svc.subscribe_automations();
+                    let mut prev_items_snap = Arc::clone(&items_rx.borrow_and_update());
+                    let mut prev_auto_snap = Arc::clone(&automations_rx.borrow_and_update());
 
                     let bots: Vec<RemoteBotSummary> = catalog_rx
                         .borrow_and_update()
@@ -454,6 +458,72 @@ impl RemoteHostService {
 
                                 if !publish_if_changed(true, bots) {
                                     return;
+                                }
+                            }
+
+                            items_changed = items_rx.changed() => {
+                                if items_changed.is_err() {
+                                    break;
+                                }
+
+                                let next_items_snap = Arc::clone(&items_rx.borrow_and_update());
+
+                                let scope = diff_changed_bot_scope(
+                                    &prev_items_snap.items,
+                                    &next_items_snap.items,
+                                    |item| &item.bot_id,
+                                );
+
+                                prev_items_snap = next_items_snap;
+
+                                if let Some(bot_id) = scope {
+                                    if let Some(inner) = bot_fanout_weak.upgrade() {
+                                        Self { inner }.broadcast_event(
+                                            RemoteEvent::BotDetailChanged { bot_id },
+                                        );
+                                    } else {
+                                        return;
+                                    }
+                                }
+                            }
+
+                            autos_changed = automations_rx.changed() => {
+                                if autos_changed.is_err() {
+                                    break;
+                                }
+
+                                let next_snap = Arc::clone(&automations_rx.borrow_and_update());
+
+                                let auto_scope = diff_changed_bot_scope(
+                                    &prev_auto_snap.automations,
+                                    &next_snap.automations,
+                                    |auto| &auto.bot_id,
+                                );
+
+                                let run_scope = diff_changed_bot_scope(
+                                    &prev_auto_snap.recent_runs,
+                                    &next_snap.recent_runs,
+                                    |run| &run.bot_id,
+                                );
+
+                                prev_auto_snap = next_snap;
+
+                                let merged = match (auto_scope, run_scope) {
+                                    (None, None) => None,
+                                    (Some(a), None) => Some(a),
+                                    (None, Some(b)) => Some(b),
+                                    (Some(Some(a)), Some(Some(b))) if a == b => Some(Some(a)),
+                                    _ => Some(None),
+                                };
+
+                                if let Some(bot_id) = merged {
+                                    if let Some(inner) = bot_fanout_weak.upgrade() {
+                                        Self { inner }.broadcast_event(
+                                            RemoteEvent::BotDetailChanged { bot_id },
+                                        );
+                                    } else {
+                                        return;
+                                    }
                                 }
                             }
                         }
@@ -895,5 +965,39 @@ impl RemoteHostService {
         }
 
         self.publish_inbound_connections();
+    }
+}
+
+/// Computes which Bot's detail records changed between two watch snapshots:
+/// - `None`: no difference (suppress broadcast)
+/// - `Some(Some(bot_id))`: exactly one Bot changed
+/// - `Some(None)`: multiple Bots changed
+fn diff_changed_bot_scope<T: PartialEq>(
+    prev: &[T],
+    next: &[T],
+    bot_id_of: fn(&T) -> &BotId,
+) -> Option<Option<BotId>> {
+    if prev == next {
+        return None;
+    }
+
+    let mut changed_bots: HashSet<BotId> = HashSet::new();
+
+    for item in prev {
+        if !next.contains(item) {
+            changed_bots.insert(bot_id_of(item).clone());
+        }
+    }
+
+    for item in next {
+        if !prev.contains(item) {
+            changed_bots.insert(bot_id_of(item).clone());
+        }
+    }
+
+    if changed_bots.len() == 1 {
+        Some(changed_bots.into_iter().next())
+    } else {
+        Some(None)
     }
 }
