@@ -3,6 +3,17 @@ import UIKit
 
 import NiuMaDevCore
 
+private struct TranscriptExpansionStateKey: EnvironmentKey {
+    static let defaultValue: TranscriptExpansionState? = nil
+}
+
+extension EnvironmentValues {
+    var transcriptExpansionState: TranscriptExpansionState? {
+        get { self[TranscriptExpansionStateKey.self] }
+        set { self[TranscriptExpansionStateKey.self] = newValue }
+    }
+}
+
 struct TranscriptCallbacks {
     let onOpenImage: (UIImage) -> Void
     let onOpenDiff: (DiffSheetInput) -> Void
@@ -411,7 +422,16 @@ private struct WorkGroupCard: View {
     let fontSize: CGFloat
     let callbacks: TranscriptCallbacks
 
-    @State private var expanded = false
+    @Environment(\.transcriptExpansionState) private var expansionState
+    @State private var localExpanded = false
+
+    private var disclosureKey: String {
+        "wg:\(group.id)"
+    }
+
+    private var expanded: Bool {
+        expansionState?.isExpanded(disclosureKey) ?? localExpanded
+    }
 
     private var captionSize: CGFloat {
         max(11, fontSize - 2)
@@ -423,7 +443,11 @@ private struct WorkGroupCard: View {
                 let willExpand = !expanded
 
                 withAnimation(.snappy(duration: 0.22)) {
-                    expanded.toggle()
+                    if let expansionState {
+                        expansionState.toggle(disclosureKey)
+                    } else {
+                        localExpanded.toggle()
+                    }
                 }
 
                 if willExpand {
@@ -542,7 +566,17 @@ private struct ThoughtRowCard: View {
     let thought: ThoughtPayload
     let fontSize: CGFloat
     var onLoadDetail: (() -> Void)?
-    @State private var expanded = false
+
+    @Environment(\.transcriptExpansionState) private var expansionState
+    @State private var localExpanded = false
+
+    private var disclosureKey: String {
+        "th:\(thought.id)"
+    }
+
+    private var expanded: Bool {
+        expansionState?.isExpanded(disclosureKey) ?? localExpanded
+    }
 
     private var captionSize: CGFloat {
         max(11, fontSize - 2)
@@ -554,7 +588,11 @@ private struct ThoughtRowCard: View {
                 let willExpand = !expanded
 
                 withAnimation(.snappy(duration: 0.18)) {
-                    expanded.toggle()
+                    if let expansionState {
+                        expansionState.toggle(disclosureKey)
+                    } else {
+                        localExpanded.toggle()
+                    }
                 }
 
                 if willExpand && thought.textOmitted == true {
@@ -627,7 +665,16 @@ private struct ToolCallCard: View {
     let fontSize: CGFloat
     let callbacks: TranscriptCallbacks
 
-    @State private var expanded = false
+    @Environment(\.transcriptExpansionState) private var expansionState
+    @State private var localExpanded = false
+
+    private var disclosureKey: String {
+        "tc:\(tool.id)"
+    }
+
+    private var expanded: Bool {
+        expansionState?.isExpanded(disclosureKey) ?? localExpanded
+    }
 
     private var captionSize: CGFloat {
         max(11, fontSize - 2)
@@ -678,7 +725,11 @@ private struct ToolCallCard: View {
                 let willExpand = !expanded
 
                 withAnimation(.snappy(duration: 0.2)) {
-                    expanded.toggle()
+                    if let expansionState {
+                        expansionState.toggle(disclosureKey)
+                    } else {
+                        localExpanded.toggle()
+                    }
                 }
 
                 if willExpand && needsDetailLoad {
@@ -1093,7 +1144,7 @@ private struct TurnStatusRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let plan = status.plan, !plan.isEmpty {
-                SettledPlanCard(steps: plan)
+                SettledPlanCard(planId: status.id, steps: plan)
             }
 
             if status.status == .cancelled {
@@ -1113,8 +1164,19 @@ private struct TurnStatusRow: View {
 }
 
 private struct SettledPlanCard: View {
+    let planId: String
     let steps: [PlanStepPayload]
-    @State private var expanded = false
+
+    @Environment(\.transcriptExpansionState) private var expansionState
+    @State private var localExpanded = false
+
+    private var disclosureKey: String {
+        "plan:\(planId)"
+    }
+
+    private var expanded: Bool {
+        expansionState?.isExpanded(disclosureKey) ?? localExpanded
+    }
 
     private var completedCount: Int {
         steps.filter { $0.status == .completed }.count
@@ -1124,7 +1186,11 @@ private struct SettledPlanCard: View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 withAnimation(.snappy(duration: 0.2)) {
-                    expanded.toggle()
+                    if let expansionState {
+                        expansionState.toggle(disclosureKey)
+                    } else {
+                        localExpanded.toggle()
+                    }
                 }
             } label: {
                 HStack(spacing: 6) {

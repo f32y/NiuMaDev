@@ -11,8 +11,8 @@ struct ChatSessionView: View {
     @State private var draftText: String = ""
     @State private var planExpanded = false
     @State private var isNearBottom = true
-    @State private var hasUserScrolledUp = false
-    @State private var isUserScrolling = false
+    @State private var topOverlayHeight: CGFloat = 0
+    @State private var bottomOverlayHeight: CGFloat = 0
 
     @State private var previewImage: PreviewImageItem?
     @State private var diffInput: DiffSheetInput?
@@ -33,7 +33,7 @@ struct ChatSessionView: View {
     @State private var renameDraft = ""
     @State private var scrollTargetId: String?
     @State private var scrollToBottomToken = 0
-    @State private var scrollTask: Task<Void, Never>?
+    @State private var scrollToBottomAnimated = false
     @State private var pendingExternalURL: URL?
     @State private var pendingAutoPrompt: ChatNotificationDirective?
     @State private var awaitingPostConnectRefresh = false
@@ -54,18 +54,20 @@ struct ChatSessionView: View {
         session.state.derived
     }
 
+    private var hasTopOverlay: Bool {
+        session.state.isHibernatedPreview || derived.hasActivePlan
+    }
+
     var body: some View {
         transcriptArea
-            .background(Theme.transcriptBackground)
-            .environment(\.onOpenExternalURL) { url in
-                pendingExternalURL = url
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                if session.state.isHibernatedPreview || derived.hasActivePlan {
+            .background(Theme.transcriptBackground.ignoresSafeArea())
+            .overlay(alignment: .top) {
+                if hasTopOverlay {
                     VStack(spacing: 8) {
                         if session.state.isHibernatedPreview {
                             hibernatedBanner
                         }
+
                         if derived.hasActivePlan {
                             dockedPlanBar
                         }
@@ -73,19 +75,51 @@ struct ChatSessionView: View {
                     .padding(.horizontal, 12)
                     .padding(.top, 6)
                     .padding(.bottom, 4)
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { _, newHeight in
+                        if abs(topOverlayHeight - newHeight) > 0.5 {
+                            topOverlayHeight = newHeight
+                        }
+                    }
                 }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .onChange(of: hasTopOverlay) { _, visible in
+                if !visible && topOverlayHeight != 0 {
+                    topOverlayHeight = 0
+                }
+            }
+            .overlay(alignment: .bottom) {
                 VStack(spacing: 8) {
-                    if hasPendingInteractions {
-                        pendingInteractionsBar
+                    if !isNearBottom && (!session.state.rows.isEmpty || !session.pendingMessages.isEmpty) {
+                        ScrollToBottomButton {
+                            isNearBottom = true
+                            scrollToBottomAnimated = true
+                            scrollToBottomToken &+= 1
+                        }
+                        .padding(.bottom, 4)
+                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
                     }
 
-                    ComposerView(
-                        session: session,
-                        draftText: $draftText
-                    )
+                    VStack(spacing: 8) {
+                        if hasPendingInteractions {
+                            pendingInteractionsBar
+                        }
+
+                        ComposerView(
+                            session: session,
+                            draftText: $draftText
+                        )
+                    }
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { _, newHeight in
+                        if abs(bottomOverlayHeight - newHeight) > 0.5 {
+                            bottomOverlayHeight = newHeight
+                        }
+                    }
                 }
+                .animation(.snappy(duration: 0.2), value: isNearBottom)
             }
         .navigationTitle(session.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
@@ -254,8 +288,6 @@ struct ChatSessionView: View {
             adoptNotificationDirectiveIfNeeded()
         }
         .onDisappear {
-            scrollTask?.cancel()
-            scrollTask = nil
             autoPromptTimeoutTask?.cancel()
             autoPromptTimeoutTask = nil
             pendingSheetPresentTask?.cancel()
@@ -561,208 +593,84 @@ struct ChatSessionView: View {
     }
 
     private var transcriptArea: some View {
-        ScrollViewReader { proxy in
-            ZStack(alignment: .bottom) {
-                ScrollView {
-                    let firstRowId = session.state.rows.first?.primaryItemId
-
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        if session.state.hasOlder {
-                            Button {
-                                loadOlder(proxy: proxy)
-                            } label: {
-                                HStack(spacing: 6) {
-                                    if session.isLoadingOlder {
-                                        ProgressView()
-                                            .controlSize(.mini)
-                                    } else {
-                                        Image(systemName: "clock.arrow.circlepath")
-                                    }
-
-                                    Text(tr("Load earlier messages"))
-                                }
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(Theme.accent)
-                                .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .glassCapsule(interactive: true)
-                            }
-                            .buttonStyle(.plain)
-                            .frame(maxWidth: .infinity)
-                            .disabled(session.isLoadingOlder)
-                        }
-
-                        ForEach(session.state.rows, id: \.primaryItemId) { row in
-                            TranscriptRowView(
-                                row: row,
-                                hostId: route.hostId,
-                                core: model.core,
-                                monospaced: model.monospacedTranscript,
-                                fontSize: CGFloat(model.transcriptFontSize),
-                                isFirstRow: row.primaryItemId == firstRowId,
-                                callbacks: callbacks
-                            )
-                        }
-
-                        ForEach(session.pendingMessages) { pending in
-                            PendingUserMessageRow(
-                                message: pending,
-                                hostId: route.hostId,
-                                core: model.core,
-                                fontSize: CGFloat(model.transcriptFontSize),
-                                isFirstRow: session.state.rows.isEmpty && pending.id == session.pendingMessages.first?.id,
-                                onOpenImage: { img in previewImage = PreviewImageItem(image: img) },
-                                onRetry: { session.retryPendingMessage(id: pending.id) },
-                                onEdit: {
-                                    if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                        draftText = pending.text
-                                    } else if !pending.text.isEmpty {
-                                        draftText = "\(draftText)\n\(pending.text)"
-                                    }
-
-                                    session.removePendingMessage(id: pending.id)
-                                },
-                                onDelete: { session.removePendingMessage(id: pending.id) }
-                            )
-                            .id(pending.id)
-                        }
+        ZStack {
+            TranscriptCollectionView(
+                rows: session.state.rows,
+                pendingMessages: session.pendingMessages,
+                hasOlder: session.state.hasOlder,
+                isLoadingOlder: session.isLoadingOlder,
+                hostId: route.hostId,
+                core: model.core,
+                monospaced: model.monospacedTranscript,
+                fontSize: CGFloat(model.transcriptFontSize),
+                expansionState: session.expansionState,
+                callbacks: callbacks,
+                topOverlayHeight: topOverlayHeight,
+                bottomOverlayHeight: bottomOverlayHeight,
+                scrollToBottomToken: scrollToBottomToken,
+                scrollToBottomAnimated: scrollToBottomAnimated,
+                scrollTargetId: scrollTargetId,
+                onPinnedToBottomChanged: { pinned in
+                    if isNearBottom != pinned {
+                        isNearBottom = pinned
                     }
-                    .frame(maxWidth: 760, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-                    .padding(.bottom, 28)
-                }
-                .defaultScrollAnchor(.bottom)
-                .scrollDismissesKeyboard(.interactively)
-                .onScrollPhaseChange { _, newPhase in
-                    isUserScrolling = (newPhase == .interacting || newPhase == .decelerating)
-                }
-                .onScrollGeometryChange(for: ScrollEdgeState.self) { geo in
-                    let contentHeight = geo.contentSize.height
-                    let visibleHeight = geo.visibleRect.height
-                    let scrollable = contentHeight > visibleHeight + 24
-                    let distanceFromBottom = contentHeight - geo.visibleRect.maxY
-                    let nearBottom = !scrollable || distanceFromBottom <= 80
-                    let nearTop = scrollable && geo.visibleRect.minY <= 120
-                    return ScrollEdgeState(nearBottom: nearBottom, nearTop: nearTop)
-                } action: { oldValue, newValue in
-                    if newValue.nearBottom {
-                        if !isNearBottom {
-                            isNearBottom = true
-                        }
-                    } else if isUserScrolling {
-                        if isNearBottom {
-                            isNearBottom = false
-                        }
-                        hasUserScrolledUp = true
+                },
+                onLoadOlder: {
+                    Task { @MainActor in
+                        _ = await session.loadOlderPage()
                     }
-
-                    if !oldValue.nearTop && newValue.nearTop
-                        && hasUserScrolledUp && !newValue.nearBottom {
-                        loadOlder(proxy: proxy)
-                    }
-                }
-                .onChange(of: session.state.rows.last?.primaryItemId) { _, lastId in
-                    guard lastId != nil, isNearBottom else { return }
-                    scheduleScrollToBottom(proxy: proxy, animated: false)
-                }
-                .onChange(of: session.pendingMessages.last?.id) { _, lastPendingId in
-                    guard lastPendingId != nil else { return }
-                    isNearBottom = true
-                    hasUserScrolledUp = false
-                    scheduleScrollToBottom(proxy: proxy, animated: true)
-                }
-                .onChange(of: session.state.endIndex) { oldValue, newValue in
-                    guard isNearBottom, newValue > 0 else { return }
-                    scheduleScrollToBottom(proxy: proxy, animated: oldValue > 0)
-                }
-                .onChange(of: scrollToBottomToken) { _, _ in
-                    isNearBottom = true
-                    hasUserScrolledUp = false
-                    scheduleScrollToBottom(proxy: proxy, animated: false)
-                }
-                .onChange(of: scrollTargetId) { _, target in
-                    guard let target else { return }
-                    scrollTask?.cancel()
-                    scrollTask = nil
-                    isNearBottom = false
-                    hasUserScrolledUp = true
-                    withAnimation(.easeInOut(duration: 0.25)) {
-                        proxy.scrollTo(target, anchor: .center)
-                    }
+                },
+                onConsumedScrollTarget: {
                     scrollTargetId = nil
-                }
-                .overlay {
-                    if session.state.rows.isEmpty && session.pendingMessages.isEmpty {
-                        if session.state.isLoading {
-                            VStack(spacing: 12) {
-                                ProgressView()
-                                Text(tr("Loading conversation..."))
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.secondary)
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        } else {
-                            VStack(spacing: 8) {
-                                Image(systemName: "bubble.left.and.bubble.right")
-                                    .font(.largeTitle)
-                                    .foregroundStyle(Theme.tertiary)
-                                Text(tr("Start a conversation"))
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(Theme.secondary)
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
+                },
+                onRetryPending: { id in
+                    session.retryPendingMessage(id: id)
+                },
+                onEditPending: { pending in
+                    if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        draftText = pending.text
+                    } else if !pending.text.isEmpty {
+                        draftText = "\(draftText)\n\(pending.text)"
                     }
-                }
 
-                Group {
-                    if !isNearBottom && (!session.state.rows.isEmpty || !session.pendingMessages.isEmpty) {
-                        ScrollToBottomButton {
-                            isNearBottom = true
-                            scheduleScrollToBottom(proxy: proxy, animated: true)
-                        }
-                        .padding(.bottom, 12)
-                        .transition(.opacity.combined(with: .scale(scale: 0.85)))
-                    }
+                    session.removePendingMessage(id: pending.id)
+                },
+                onDeletePending: { id in
+                    session.removePendingMessage(id: id)
+                },
+                onOpenExternalURL: { url in
+                    pendingExternalURL = url
                 }
-                .animation(.snappy(duration: 0.2), value: isNearBottom)
+            )
+            .ignoresSafeArea(.container, edges: [.top, .bottom])
+
+            if session.state.rows.isEmpty && session.pendingMessages.isEmpty {
+                emptyTranscriptOverlay
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func scheduleScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
-        guard let targetId = session.pendingMessages.last?.id ?? session.state.rows.last?.primaryItemId else { return }
-        scrollTask?.cancel()
-
-        scrollTask = Task { @MainActor in
-            await Task.yield()
-            guard !Task.isCancelled, isNearBottom else { return }
-
-            if animated {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    proxy.scrollTo(targetId, anchor: .bottom)
-                }
-            } else {
-                proxy.scrollTo(targetId, anchor: .bottom)
+    @ViewBuilder
+    private var emptyTranscriptOverlay: some View {
+        if session.state.isLoading {
+            VStack(spacing: 12) {
+                ProgressView()
+                Text(tr("Loading conversation..."))
+                    .font(.caption)
+                    .foregroundStyle(Theme.secondary)
             }
-
-            scrollTask = nil
-        }
-    }
-
-    private func loadOlder(proxy: ScrollViewProxy) {
-        guard session.state.hasOlder, !session.isLoadingOlder else { return }
-        let anchor = session.state.rows.first?.primaryItemId
-
-        Task { @MainActor in
-            let loaded = await session.loadOlderPage()
-            if loaded, let anchor {
-                await Task.yield()
-                proxy.scrollTo(anchor, anchor: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.largeTitle)
+                    .foregroundStyle(Theme.tertiary)
+                Text(tr("Start a conversation"))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.secondary)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -936,7 +844,7 @@ struct ChatSessionView: View {
 
         model.consumeChatDirective(id: directive.id)
         isNearBottom = true
-        hasUserScrolledUp = false
+        scrollToBottomAnimated = false
         scrollToBottomToken &+= 1
 
         guard directive.shouldAutoPresentInteraction else {
@@ -1121,9 +1029,4 @@ struct ChatSessionView: View {
             )
         }
     }
-}
-
-private struct ScrollEdgeState: Equatable {
-    let nearBottom: Bool
-    let nearTop: Bool
 }

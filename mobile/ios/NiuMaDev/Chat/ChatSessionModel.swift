@@ -5,6 +5,31 @@ import UIKit
 
 import NiuMaDevCore
 
+@MainActor
+@Observable
+final class TranscriptExpansionState {
+    private(set) var expandedIds: Set<String> = []
+
+    func isExpanded(_ id: String) -> Bool {
+        expandedIds.contains(id)
+    }
+
+    @discardableResult
+    func toggle(_ id: String) -> Bool {
+        if expandedIds.contains(id) {
+            expandedIds.remove(id)
+            return false
+        }
+
+        expandedIds.insert(id)
+        return true
+    }
+
+    func reset() {
+        expandedIds.removeAll()
+    }
+}
+
 struct PendingOutgoingMessage: Identifiable {
     enum DeliveryState: Equatable {
         case sending
@@ -29,6 +54,7 @@ struct PendingOutgoingMessage: Identifiable {
 final class ChatSessionModel {
     let appModel: AppModel
     let route: ChatRoute
+    let expansionState = TranscriptExpansionState()
 
     private(set) var state: ChatRenderPayload = .empty
     private(set) var pendingMessages: [PendingOutgoingMessage] = []
