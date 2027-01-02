@@ -216,6 +216,16 @@ struct FeedEntryRow: View {
             Button(action: onTap) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(alignment: .center, spacing: 6) {
+                        Text(entry.chat.displayTitle)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Theme.ink)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(RelativeTime.format(ms: entry.chat.updatedAtMs))
+                            .font(.caption)
+                            .foregroundStyle(Theme.tertiary)
+                            .fixedSize()
+
                         if entry.chat.needsAttention {
                             Circle()
                                 .fill(Theme.attention)
@@ -229,15 +239,6 @@ struct FeedEntryRow: View {
                                 .fill(Theme.accent)
                                 .frame(width: 8, height: 8)
                         }
-
-                        Text(entry.chat.displayTitle)
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Theme.ink)
-                            .lineLimit(1)
-                        Spacer()
-                        Text(RelativeTime.format(ms: entry.chat.updatedAtMs))
-                            .font(.caption)
-                            .foregroundStyle(Theme.tertiary)
                     }
 
                     HStack(spacing: 6) {

@@ -44,6 +44,20 @@ enum RootTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum HomeTitleStatus: Equatable {
+    case idle
+    case connecting
+    case updating
+
+    var label: String? {
+        switch self {
+        case .idle: nil
+        case .connecting: tr("Connecting...")
+        case .updating: tr("Updating...")
+        }
+    }
+}
+
 struct ChatRoute: Hashable, Identifiable {
     let hostId: String
     let chatId: String

@@ -54,6 +54,12 @@ final class AppModel {
     private var pendingHostReloadIds: Set<String> = []
     private var pendingFeedReload = false
 
+    private(set) var homeTitleStatus: HomeTitleStatus = .idle
+    private var homeTitleStatusShownAt: ContinuousClock.Instant?
+    private var homeTitleStatusTask: Task<Void, Never>?
+    private static let homeStatusShowDelay: Duration = .milliseconds(220)
+    private static let homeStatusMinVisible: Duration = .milliseconds(380)
+
     var appearance: AppAppearance {
         didSet {
             UserDefaults.standard.set(appearance.rawValue, forKey: Keys.appearance)
@@ -230,6 +236,92 @@ final class AppModel {
         botsByHost.values.reduce(into: UInt32(0)) { total, list in
             for bot in list {
                 total &+= bot.needsYouCount
+            }
+        }
+    }
+
+    private var rawHomeTitleStatus: HomeTitleStatus {
+        guard !hosts.isEmpty else { return .idle }
+
+        let hasOnline = hosts.contains { $0.status.isOnline }
+        let hasConnecting = hosts.contains { $0.status.isConnecting }
+        let hasSyncing = hosts.contains { $0.status.isOnline && $0.isSyncing }
+
+        if !hasOnline && hasConnecting {
+            return .connecting
+        }
+        if hasSyncing {
+            return .updating
+        }
+
+        return .idle
+    }
+
+    private func syncHomeTitleStatus() {
+        let target = rawHomeTitleStatus
+
+        if target == homeTitleStatus {
+            homeTitleStatusTask?.cancel()
+            homeTitleStatusTask = nil
+            return
+        }
+
+        if homeTitleStatus == .idle {
+            guard homeTitleStatusTask == nil else { return }
+
+            homeTitleStatusTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.homeStatusShowDelay)
+                guard let self, !Task.isCancelled else { return }
+                self.homeTitleStatusTask = nil
+
+                let current = self.rawHomeTitleStatus
+                guard current != .idle else { return }
+                self.homeTitleStatus = current
+                self.homeTitleStatusShownAt = .now
+            }
+
+            return
+        }
+
+        if target != .idle {
+            homeTitleStatusTask?.cancel()
+            homeTitleStatusTask = nil
+            homeTitleStatus = target
+            homeTitleStatusShownAt = .now
+            return
+        }
+
+        homeTitleStatusTask?.cancel()
+        homeTitleStatusTask = nil
+
+        let remaining: Duration
+
+        if let shownAt = homeTitleStatusShownAt {
+            let elapsed = shownAt.duration(to: .now)
+            remaining = elapsed < Self.homeStatusMinVisible ? Self.homeStatusMinVisible - elapsed : .zero
+        } else {
+            remaining = .zero
+        }
+
+        if remaining <= .zero {
+            homeTitleStatus = .idle
+            homeTitleStatusShownAt = nil
+            return
+        }
+
+        homeTitleStatusTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: remaining)
+            guard let self, !Task.isCancelled else { return }
+            self.homeTitleStatusTask = nil
+
+            let current = self.rawHomeTitleStatus
+
+            if current == .idle {
+                self.homeTitleStatus = .idle
+                self.homeTitleStatusShownAt = nil
+            } else if current != self.homeTitleStatus {
+                self.homeTitleStatus = current
+                self.homeTitleStatusShownAt = .now
             }
         }
     }
@@ -478,6 +570,7 @@ final class AppModel {
 
                     let sortedHosts = self.orderedHosts(loaded.0)
                     if self.hosts != sortedHosts { self.hosts = sortedHosts }
+                    self.syncHomeTitleStatus()
                     if self.workspacesByHost != loaded.1 { self.workspacesByHost = loaded.1 }
                     if self.providersByHost != loaded.2 { self.providersByHost = loaded.2 }
                     if self.chatsByHost != loaded.3 { self.chatsByHost = loaded.3 }

@@ -726,7 +726,30 @@ struct ComposerView: View {
         let text = draftText.trimmingCharacters(in: .whitespacesAndNewlines)
         let currentAttachments = attachments
         let currentReferences = references
+        let currentThumbs = attachmentThumbs
         guard !text.isEmpty || !currentAttachments.isEmpty else { return }
+
+        let willQueueOnHost = derived.isWorking && intent != .steer
+
+        if !willQueueOnHost {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            draftText = ""
+            attachments = []
+            attachmentThumbs = [:]
+            references = []
+            fileSuggestions = []
+            session.scheduleDraftSave(text: "", attachments: [], references: [])
+
+            session.sendOptimisticPrompt(
+                text: text,
+                attachments: currentAttachments,
+                attachmentThumbs: currentThumbs,
+                references: currentReferences,
+                intent: intent
+            )
+
+            return
+        }
 
         Task {
             let ok = await session.submitPrompt(

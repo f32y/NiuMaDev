@@ -603,6 +603,29 @@ struct ChatSessionView: View {
                                 callbacks: callbacks
                             )
                         }
+
+                        ForEach(session.pendingMessages) { pending in
+                            PendingUserMessageRow(
+                                message: pending,
+                                hostId: route.hostId,
+                                core: model.core,
+                                fontSize: CGFloat(model.transcriptFontSize),
+                                isFirstRow: session.state.rows.isEmpty && pending.id == session.pendingMessages.first?.id,
+                                onOpenImage: { img in previewImage = PreviewImageItem(image: img) },
+                                onRetry: { session.retryPendingMessage(id: pending.id) },
+                                onEdit: {
+                                    if draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                        draftText = pending.text
+                                    } else if !pending.text.isEmpty {
+                                        draftText = "\(draftText)\n\(pending.text)"
+                                    }
+
+                                    session.removePendingMessage(id: pending.id)
+                                },
+                                onDelete: { session.removePendingMessage(id: pending.id) }
+                            )
+                            .id(pending.id)
+                        }
                     }
                     .frame(maxWidth: 760, alignment: .leading)
                     .frame(maxWidth: .infinity)
@@ -644,6 +667,12 @@ struct ChatSessionView: View {
                     guard lastId != nil, isNearBottom else { return }
                     scheduleScrollToBottom(proxy: proxy, animated: false)
                 }
+                .onChange(of: session.pendingMessages.last?.id) { _, lastPendingId in
+                    guard lastPendingId != nil else { return }
+                    isNearBottom = true
+                    hasUserScrolledUp = false
+                    scheduleScrollToBottom(proxy: proxy, animated: true)
+                }
                 .onChange(of: session.state.endIndex) { oldValue, newValue in
                     guard isNearBottom, newValue > 0 else { return }
                     scheduleScrollToBottom(proxy: proxy, animated: oldValue > 0)
@@ -665,7 +694,7 @@ struct ChatSessionView: View {
                     scrollTargetId = nil
                 }
                 .overlay {
-                    if session.state.rows.isEmpty {
+                    if session.state.rows.isEmpty && session.pendingMessages.isEmpty {
                         if session.state.isLoading {
                             VStack(spacing: 12) {
                                 ProgressView()
@@ -689,7 +718,7 @@ struct ChatSessionView: View {
                 }
 
                 Group {
-                    if !isNearBottom && !session.state.rows.isEmpty {
+                    if !isNearBottom && (!session.state.rows.isEmpty || !session.pendingMessages.isEmpty) {
                         ScrollToBottomButton {
                             isNearBottom = true
                             scheduleScrollToBottom(proxy: proxy, animated: true)
@@ -705,7 +734,7 @@ struct ChatSessionView: View {
     }
 
     private func scheduleScrollToBottom(proxy: ScrollViewProxy, animated: Bool) {
-        guard let targetId = session.state.rows.last?.primaryItemId else { return }
+        guard let targetId = session.pendingMessages.last?.id ?? session.state.rows.last?.primaryItemId else { return }
         scrollTask?.cancel()
 
         scrollTask = Task { @MainActor in

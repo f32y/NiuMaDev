@@ -93,7 +93,12 @@ struct BotListView: View {
             }
         }
         .navigationTitle(tr("Bots"))
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                RootConnectionTitleView(title: tr("Bots"), status: model.homeTitleStatus)
+            }
+
             ToolbarItem(placement: .topBarLeading) {
                 Button {
                     model.showingSettings = true

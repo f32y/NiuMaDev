@@ -201,6 +201,136 @@ private struct UserMessageRow: View {
     }
 }
 
+struct PendingUserMessageRow: View {
+    let message: PendingOutgoingMessage
+    let hostId: String
+    let core: MobileCore?
+    let fontSize: CGFloat
+    let isFirstRow: Bool
+    let onOpenImage: (UIImage) -> Void
+    let onRetry: () -> Void
+    let onEdit: () -> Void
+    let onDelete: () -> Void
+
+    private var bodyLineSpacing: CGFloat {
+        max(4, (fontSize * 0.32).rounded())
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 8) {
+            Spacer(minLength: 32)
+
+            statusAccessory
+
+            VStack(alignment: .trailing, spacing: 8) {
+                if !message.attachments.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(message.attachments) { blob in
+                                if let thumb = message.attachmentThumbs[blob.blobId] {
+                                    Button {
+                                        onOpenImage(thumb)
+                                    } label: {
+                                        Image(uiImage: thumb)
+                                            .resizable()
+                                            .scaledToFit()
+                                            .frame(width: 92, height: 92)
+                                            .background(Theme.fill)
+                                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 10)
+                                                    .stroke(Theme.rule, lineWidth: 0.5)
+                                            )
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    RemoteBlobImageView(
+                                        hostId: hostId,
+                                        blob: blob,
+                                        core: core,
+                                        onTap: onOpenImage
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if !message.references.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(message.references) { ref in
+                                Label(ref.relativePath, systemImage: ref.referenceType == .directory ? "folder" : "doc")
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(Theme.accent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Theme.card, in: .capsule)
+                            }
+                        }
+                    }
+                }
+
+                if !message.text.isEmpty {
+                    Text(message.text)
+                        .font(.system(size: fontSize))
+                        .foregroundStyle(Theme.ink)
+                        .lineSpacing(bodyLineSpacing)
+                        .textSelection(.enabled)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                        .background(
+                            Theme.bubble,
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        )
+                }
+            }
+        }
+        .padding(.top, isFirstRow ? 0 : 12)
+        .padding(.bottom, 4)
+    }
+
+    @ViewBuilder
+    private var statusAccessory: some View {
+        switch message.delivery {
+        case .sending, .awaitingEcho:
+            ProgressView()
+                .controlSize(.mini)
+                .tint(Theme.secondary)
+                .accessibilityLabel(tr("Sending"))
+        case .failed(let errorMessage):
+            Menu {
+                if let errorMessage, !errorMessage.isEmpty {
+                    Text(errorMessage)
+                }
+
+                Button {
+                    onRetry()
+                } label: {
+                    Label(tr("Retry"), systemImage: "arrow.clockwise")
+                }
+
+                Button {
+                    onEdit()
+                } label: {
+                    Label(tr("Edit in Input"), systemImage: "pencil")
+                }
+
+                Button(role: .destructive) {
+                    onDelete()
+                } label: {
+                    Label(tr("Delete"), systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(Theme.danger)
+            }
+            .accessibilityLabel(tr("Message failed to send"))
+        }
+    }
+}
+
 private struct AssistantMessageRow: View {
     let item: AssistantMessagePayload
     let hostId: String

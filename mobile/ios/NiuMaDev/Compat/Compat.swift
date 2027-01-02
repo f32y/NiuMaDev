@@ -223,3 +223,35 @@ struct StatusBadge: View {
         .glassCapsule(tint: color.opacity(0.16))
     }
 }
+
+/// Telegram-style inline navigation bar title with an animated transient connection/updating subtitle.
+struct RootConnectionTitleView: View {
+    let title: String
+    let status: HomeTitleStatus
+
+    var body: some View {
+        VStack(spacing: 1) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+
+            if let statusText = status.label {
+                HStack(spacing: 4) {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.75)
+                        .tint(Theme.secondary)
+
+                    Text(statusText)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Theme.secondary)
+                        .lineLimit(1)
+                }
+                .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: status)
+        .accessibilityElement(children: .combine)
+    }
+}

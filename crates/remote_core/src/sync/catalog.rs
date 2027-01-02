@@ -423,10 +423,23 @@ impl HostCatalogSyncEngine {
                 }
             }
             CatalogSyncInput::SessionResumed { host_id } => {
-                if let Some(entry) = self.hosts.get_mut(&host_id) {
+                let changed = if let Some(entry) = self.hosts.get_mut(&host_id) {
+                    let was_syncing = entry.is_syncing();
                     entry.syncing = false;
                     entry.has_synced = true;
                     entry.sync_generation = entry.sync_generation.wrapping_add(1);
+                    was_syncing != entry.is_syncing()
+                } else {
+                    false
+                };
+
+                if changed {
+                    effects.push(CatalogSyncEffect::EmitCatalogChanged {
+                        host_id: Some(host_id),
+                        hosts_changed: true,
+                        host_data_changed: false,
+                        feed_changed: false,
+                    });
                 }
             }
             CatalogSyncInput::HostReadyFallbackTimerFired {
@@ -1309,5 +1322,42 @@ mod tests {
         assert!(!delta_effects.is_empty());
         assert_eq!(engine.host(&host_id).unwrap().catalog_cursor, Some(cursor));
         assert_eq!(engine.host(&host_id).unwrap().chats.len(), 1);
+    }
+
+    #[test]
+    fn session_resumed_clears_syncing_and_emits_hosts_changed() {
+        let mut engine = HostCatalogSyncEngine::new();
+        let host_id = DeviceId::from("host-resume");
+
+        let _ = engine.step(CatalogSyncInput::RegisterHost {
+            host_id: host_id.clone(),
+        });
+
+        let _ = engine.step(CatalogSyncInput::ConnectionStateChanged {
+            host_id: host_id.clone(),
+            state: ClientConnectionState::Online {
+                path: RemoteConnectionPath::Lan,
+            },
+        });
+
+        assert!(engine.is_host_syncing(&host_id));
+
+        let resumed_effects = engine.step(CatalogSyncInput::SessionResumed {
+            host_id: host_id.clone(),
+        });
+        assert!(!engine.is_host_syncing(&host_id));
+        assert!(resumed_effects.iter().any(|eff| matches!(
+            eff,
+            CatalogSyncEffect::EmitCatalogChanged {
+                hosts_changed: true,
+                host_data_changed: false,
+                feed_changed: false,
+                ..
+            }
+        )));
+
+        // Duplicate SessionResumed after syncing already cleared emits nothing.
+        let duplicate_effects = engine.step(CatalogSyncInput::SessionResumed { host_id });
+        assert!(duplicate_effects.is_empty());
     }
 }

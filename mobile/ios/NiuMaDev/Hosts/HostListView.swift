@@ -139,7 +139,12 @@ struct HostListView: View {
             }
         }
         .navigationTitle("NiuMaDev")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                RootConnectionTitleView(title: "NiuMaDev", status: model.homeTitleStatus)
+            }
+
             ToolbarItem(placement: .topBarLeading) {
                 Button {
                     model.showingSettings = true
@@ -642,63 +647,61 @@ private struct ChatSummaryRow: View {
 
     var body: some View {
         Button(action: onTap) {
-            HStack(spacing: 10) {
-                if hasIndicator {
-                    indicatorView
-                        .frame(width: 16)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(chat.displayTitle)
+                        .font(.system(size: 15, weight: chat.hasUnread ? .semibold : .medium))
+                        .foregroundStyle(chat.isHibernated ? Theme.secondary : Theme.ink)
+                        .lineLimit(1)
+                    Spacer()
+                    Text(RelativeTime.format(ms: chat.updatedAtMs))
+                        .font(.caption2)
+                        .foregroundStyle(Theme.tertiary)
+                        .fixedSize()
+
+                    if hasIndicator {
+                        indicatorView
+                    }
                 }
 
-                VStack(alignment: .leading, spacing: 3) {
+                if hasSubtitleContent {
                     HStack(spacing: 6) {
-                        Text(chat.displayTitle)
-                            .font(.system(size: 15, weight: chat.hasUnread ? .semibold : .medium))
-                            .foregroundStyle(chat.isHibernated ? Theme.secondary : Theme.ink)
-                            .lineLimit(1)
+                        if chat.isArchived {
+                            Text(tr("Archived"))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Theme.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(Theme.fill, in: .capsule)
+                        } else if chat.isHibernated {
+                            Text(tr("Hibernated"))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.tertiary)
+                        } else if let preview = chat.latestPreview, !preview.isEmpty {
+                            Text(preview)
+                                .font(.caption)
+                                .foregroundStyle(Theme.secondary)
+                                .lineLimit(1)
+                        }
+
                         Spacer()
-                        Text(RelativeTime.format(ms: chat.updatedAtMs))
-                            .font(.caption2)
-                            .foregroundStyle(Theme.tertiary)
-                    }
 
-                    if hasSubtitleContent {
-                        HStack(spacing: 6) {
-                            if chat.isArchived {
-                                Text(tr("Archived"))
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(Theme.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1)
-                                    .background(Theme.fill, in: .capsule)
-                            } else if chat.isHibernated {
-                                Text(tr("Hibernated"))
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.tertiary)
-                            } else if let preview = chat.latestPreview, !preview.isEmpty {
-                                Text(preview)
-                                    .font(.caption)
-                                    .foregroundStyle(Theme.secondary)
-                                    .lineLimit(1)
-                            }
+                        if chat.activeSubagentCount > 0 {
+                            Label("\(chat.activeSubagentCount)", systemImage: "person.2")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.secondary)
+                        }
 
-                            Spacer()
+                        if chat.activeBgTaskCount > 0 {
+                            Label("\(chat.activeBgTaskCount)", systemImage: "terminal")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.secondary)
+                        }
 
-                            if chat.activeSubagentCount > 0 {
-                                Label("\(chat.activeSubagentCount)", systemImage: "person.2")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.secondary)
-                            }
-
-                            if chat.activeBgTaskCount > 0 {
-                                Label("\(chat.activeBgTaskCount)", systemImage: "terminal")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.secondary)
-                            }
-
-                            if chat.changedFilesCount > 0 {
-                                Label("\(chat.changedFilesCount)", systemImage: "doc.badge.plus")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.secondary)
-                            }
+                        if chat.changedFilesCount > 0 {
+                            Label("\(chat.changedFilesCount)", systemImage: "doc.badge.plus")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.secondary)
                         }
                     }
                 }

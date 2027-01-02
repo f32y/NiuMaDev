@@ -1,8 +1,27 @@
 import CoreGraphics
 import Foundation
 import Observation
+import UIKit
 
 import NiuMaDevCore
+
+struct PendingOutgoingMessage: Identifiable {
+    enum DeliveryState: Equatable {
+        case sending
+        case awaitingEcho
+        case failed(String?)
+    }
+
+    let id: String
+    let text: String
+    let attachments: [BlobRefPayload]
+    let attachmentThumbs: [String: UIImage]
+    let references: [FileReferencePayload]
+    let intent: PromptIntent
+    var baselineRevision: UInt64
+    var baselineUserIds: Set<String>
+    var delivery: DeliveryState = .sending
+}
 
 /// Per-chat observable controller wrapping `ChatSessionHandle` with async FFI execution.
 @MainActor
@@ -12,6 +31,7 @@ final class ChatSessionModel {
     let route: ChatRoute
 
     private(set) var state: ChatRenderPayload = .empty
+    private(set) var pendingMessages: [PendingOutgoingMessage] = []
     private(set) var refreshTick: Int = 0
     private(set) var isLoadingOlder = false
     private(set) var isSubmitting = false
@@ -25,6 +45,8 @@ final class ChatSessionModel {
     private var isDetached = false
     private var draftTask: Task<Void, Never>?
     private var loadingItemIds: Set<String> = []
+    private var pendingEchoTimers: [String: Task<Void, Never>] = [:]
+    private var confirmedPendingUserIds: Set<String> = []
 
     init(appModel: AppModel, route: ChatRoute) {
         self.appModel = appModel
@@ -145,6 +167,14 @@ final class ChatSessionModel {
         draftTask = nil
         loadingItemIds.removeAll()
 
+        for timer in pendingEchoTimers.values {
+            timer.cancel()
+        }
+
+        pendingEchoTimers.removeAll()
+        pendingMessages.removeAll()
+        confirmedPendingUserIds.removeAll()
+
         if appModel.activeChatRoute == route {
             appModel.activeChatRoute = nil
         }
@@ -212,6 +242,7 @@ final class ChatSessionModel {
 
                 if let decoded {
                     self.state = decoded
+                    self.reconcilePendingMessages()
                     self.refreshTick &+= 1
                 }
 
@@ -319,6 +350,181 @@ final class ChatSessionModel {
         }
 
         return try JSONDecoder().decode(ConversationOutlinePayload.self, from: data)
+    }
+
+    func sendOptimisticPrompt(
+        text: String,
+        attachments: [BlobRefPayload],
+        attachmentThumbs: [String: UIImage],
+        references: [FileReferencePayload],
+        intent: PromptIntent
+    ) {
+        let localId = "pending-\(UUID().uuidString)"
+
+        let pending = PendingOutgoingMessage(
+            id: localId,
+            text: text,
+            attachments: attachments,
+            attachmentThumbs: attachmentThumbs,
+            references: references,
+            intent: intent,
+            baselineRevision: state.revision,
+            baselineUserIds: currentUserRowIds(),
+            delivery: .sending
+        )
+        pendingMessages.append(pending)
+        dispatchPendingMessage(id: localId)
+    }
+
+    func retryPendingMessage(id: String) {
+        guard let idx = pendingMessages.firstIndex(where: { $0.id == id }) else { return }
+        pendingEchoTimers[id]?.cancel()
+        pendingEchoTimers[id] = nil
+        pendingMessages[idx].delivery = .sending
+        pendingMessages[idx].baselineRevision = state.revision
+        pendingMessages[idx].baselineUserIds = currentUserRowIds()
+        dispatchPendingMessage(id: id)
+    }
+
+    func removePendingMessage(id: String) {
+        pendingEchoTimers[id]?.cancel()
+        pendingEchoTimers[id] = nil
+        pendingMessages.removeAll { $0.id == id }
+    }
+
+    private func currentUserRowIds() -> Set<String> {
+        var ids = Set<String>()
+
+        for row in state.rows {
+            if case .user(let item) = row {
+                ids.insert(item.id)
+            }
+        }
+
+        return ids
+    }
+
+    private func dispatchPendingMessage(id: String) {
+        guard let idx = pendingMessages.firstIndex(where: { $0.id == id }) else { return }
+        guard let handle else {
+            pendingMessages[idx].delivery = .failed(tr("Session is not attached."))
+            return
+        }
+
+        let item = pendingMessages[idx]
+        let attachmentsJson = encodeJson(item.attachments)
+        let referencesJson = encodeJson(item.references)
+        let generation = lifecycleGeneration
+
+        Task { [weak self] in
+            let errorMessage: String? = await Task.detached(priority: .userInitiated) {
+                do {
+                    try handle.submitPrompt(
+                        text: item.text,
+                        attachmentsJson: attachmentsJson,
+                        referencesJson: referencesJson,
+                        intent: item.intent
+                    )
+
+                    return nil
+                } catch let error as MobileError {
+                    return error.friendlyMessage
+                } catch {
+                    return error.localizedDescription
+                }
+            }.value
+
+            guard let self, !self.isDetached, self.lifecycleGeneration == generation else { return }
+            guard let currentIdx = self.pendingMessages.firstIndex(where: { $0.id == id }) else {
+                return
+            }
+
+            if let errorMessage {
+                self.pendingMessages[currentIdx].delivery = .failed(errorMessage)
+            } else {
+                self.pendingMessages[currentIdx].delivery = .awaitingEcho
+                self.reconcilePendingMessages()
+
+                if self.pendingMessages.contains(where: { $0.id == id }) {
+                    self.schedulePendingEchoTimeout(for: id, generation: generation)
+                }
+            }
+        }
+    }
+
+    private func schedulePendingEchoTimeout(for id: String, generation: UInt64) {
+        pendingEchoTimers[id]?.cancel()
+
+        pendingEchoTimers[id] = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(4))
+
+            guard let self,
+                  !Task.isCancelled,
+                  !self.isDetached,
+                  self.lifecycleGeneration == generation
+            else { return }
+
+            self.pendingEchoTimers[id] = nil
+
+            if let idx = self.pendingMessages.firstIndex(where: { $0.id == id }),
+               self.pendingMessages[idx].delivery == .awaitingEcho {
+                self.pendingMessages.remove(at: idx)
+            }
+        }
+    }
+
+    private func reconcilePendingMessages() {
+        guard !pendingMessages.isEmpty else { return }
+
+        let userItems: [UserMessagePayload] = state.rows.compactMap { row in
+            if case .user(let item) = row { return item }
+            return nil
+        }
+
+        var removedIds = Set<String>()
+
+        // Pass 1: exact text + attachment match against any new user row.
+        for pending in pendingMessages {
+            if case .failed = pending.delivery { continue }
+
+            let pendingBlobs = pending.attachments.map(\.blobId)
+
+            if let matched = userItems.first(where: { item in
+                !pending.baselineUserIds.contains(item.id)
+                    && !confirmedPendingUserIds.contains(item.id)
+                    && item.text.trimmingCharacters(in: .whitespacesAndNewlines) == pending.text
+                    && item.attachments.map(\.blobId) == pendingBlobs
+            }) {
+                confirmedPendingUserIds.insert(matched.id)
+                removedIds.insert(pending.id)
+            }
+        }
+
+        // Pass 2: fallback for accepted prompts whose server representation changed (e.g. slash commands).
+        for pending in pendingMessages where !removedIds.contains(pending.id) {
+            guard pending.delivery == .awaitingEcho else { continue }
+
+            if state.rows.isEmpty && state.revision != pending.baselineRevision {
+                removedIds.insert(pending.id)
+                continue
+            }
+
+            if let matched = userItems.first(where: { item in
+                !pending.baselineUserIds.contains(item.id)
+                    && !confirmedPendingUserIds.contains(item.id)
+            }) {
+                confirmedPendingUserIds.insert(matched.id)
+                removedIds.insert(pending.id)
+            }
+        }
+
+        if !removedIds.isEmpty {
+            for id in removedIds {
+                pendingEchoTimers[id]?.cancel()
+                pendingEchoTimers[id] = nil
+            }
+            pendingMessages.removeAll { removedIds.contains($0.id) }
+        }
     }
 
     func submitPrompt(
