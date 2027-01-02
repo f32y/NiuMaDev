@@ -951,68 +951,99 @@ private struct TurnDiffRollupCard: View {
     let rollup: TurnDiffRollupPayload
     let onOpenDiff: (DiffSheetInput) -> Void
 
+    @Environment(\.transcriptExpansionState) private var expansionState
+    @State private var localExpanded = false
+
+    private var disclosureKey: String {
+        "diff:\(rollup.id)"
+    }
+
+    private var expanded: Bool {
+        expansionState?.isExpanded(disclosureKey) ?? localExpanded
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(tr("%d files changed", rollup.files.count))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Theme.ink)
-                Spacer()
-
-                HStack(spacing: 6) {
-                    Text("+\(rollup.totalAdded)")
-                        .font(Theme.mono(11, weight: .semibold))
-                        .foregroundStyle(Theme.diffAddedText)
-                    Text("-\(rollup.totalDeleted)")
-                        .font(Theme.mono(11, weight: .semibold))
-                        .foregroundStyle(Theme.diffDeletedText)
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if let expansionState {
+                        expansionState.toggle(disclosureKey)
+                    } else {
+                        localExpanded.toggle()
+                    }
                 }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(tr("%d files changed", rollup.files.count))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.ink)
+                    Spacer()
+
+                    HStack(spacing: 6) {
+                        Text("+\(rollup.totalAdded)")
+                            .font(Theme.mono(11, weight: .semibold))
+                            .foregroundStyle(Theme.diffAddedText)
+                        Text("-\(rollup.totalDeleted)")
+                            .font(Theme.mono(11, weight: .semibold))
+                            .foregroundStyle(Theme.diffDeletedText)
+                    }
+
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.tertiary)
+                        .rotationEffect(.degrees(expanded ? 0 : -90))
+                        .animation(.snappy(duration: 0.2), value: expanded)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(Theme.fill.opacity(0.45))
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Theme.fill.opacity(0.45))
+            .buttonStyle(.plain)
 
-            Divider().overlay(Theme.rule.opacity(0.7))
+            if expanded {
+                Divider().overlay(Theme.rule.opacity(0.7))
 
-            VStack(spacing: 0) {
-                ForEach(Array(rollup.files.enumerated()), id: \.element.id) { idx, file in
-                    if idx > 0 {
-                        Divider().overlay(Theme.rule.opacity(0.45))
-                    }
-
-                    Button {
-                        onOpenDiff(
-                            DiffSheetInput(
-                                title: tr("Turn %d Changes", Int(rollup.turn)),
-                                diffs: rollup.files.map(\.diff),
-                                initialIndex: idx,
-                                itemIds: rollup.files.map(\.itemId)
-                            )
-                        )
-                    } label: {
-                        HStack(spacing: 8) {
-                            Text(file.path)
-                                .font(Theme.mono(11.5))
-                                .foregroundStyle(Theme.ink)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-
-                            Spacer()
-                            Text("+\(file.added)")
-                                .font(Theme.mono(10.5))
-                                .foregroundStyle(Theme.diffAddedText)
-                            Text("-\(file.deleted)")
-                                .font(Theme.mono(10.5))
-                                .foregroundStyle(Theme.diffDeletedText)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(Theme.tertiary)
+                VStack(spacing: 0) {
+                    ForEach(Array(rollup.files.enumerated()), id: \.element.id) { idx, file in
+                        if idx > 0 {
+                            Divider().overlay(Theme.rule.opacity(0.45))
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .contentShape(Rectangle())
+
+                        Button {
+                            onOpenDiff(
+                                DiffSheetInput(
+                                    title: tr("Turn %d Changes", Int(rollup.turn)),
+                                    diffs: rollup.files.map(\.diff),
+                                    initialIndex: idx,
+                                    itemIds: rollup.files.map(\.itemId)
+                                )
+                            )
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(file.path)
+                                    .font(Theme.mono(11.5))
+                                    .foregroundStyle(Theme.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+
+                                Spacer()
+                                Text("+\(file.added)")
+                                    .font(Theme.mono(10.5))
+                                    .foregroundStyle(Theme.diffAddedText)
+                                Text("-\(file.deleted)")
+                                    .font(Theme.mono(10.5))
+                                    .foregroundStyle(Theme.diffDeletedText)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(Theme.tertiary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
